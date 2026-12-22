@@ -10,6 +10,9 @@ from depot_risk_assessment.errors import DepotRiskError
 
 logger = logging.getLogger(__name__)
 
+# Otherwise yfinance answers an HTTP error with an empty result, which would be cached as "no sector, no country".
+yf.config.debug.hide_exceptions = False
+
 _PRICE_KEYS = ["regularMarketPrice", "currentPrice", "open", "previousClose"]
 _eur_rates: dict[str, float] = {"EUR": 1.0}
 # Quote currencies that Yahoo reports in a minor unit: code -> (ISO currency, minor units per major unit)
@@ -24,12 +27,22 @@ class RateLimitError(DepotRiskError):
     pass
 
 
+def _http_status(error: Exception) -> int | None:
+    return getattr(getattr(error, "response", None), "status_code", None)
+
+
 @contextlib.contextmanager
 def _report_rate_limit() -> Iterator[None]:
+    """Raise RateLimitError for a refusal. 401 is what Yahoo answers when it has not handed out a crumb."""
+    message = "Yahoo Finance is rate limiting or refusing requests. Please retry later."
     try:
         yield
     except YFRateLimitError as e:
-        raise RateLimitError("Yahoo Finance is rate limiting requests. Please retry later.") from e
+        raise RateLimitError(message) from e
+    except Exception as e:
+        if _http_status(e) in (401, 429):
+            raise RateLimitError(message) from e
+        raise
 
 
 def _price_from(info: dict) -> float | None:
@@ -66,8 +79,8 @@ def get_ticker_info(ticker: str) -> dict:
     return info
 
 
-def search_symbol(query: str) -> str | None:
-    """Return the Yahoo symbol of the best match for an ISIN, WKN or name, or None if Yahoo has no match."""
+def search_quote(query: str) -> dict | None:
+    """Return Yahoo's best match for an ISIN or a name (symbol, shortname, exchDisp, ...), or None."""
     message = f"Yahoo search for {query!r} failed"
     try:
         with _report_rate_limit():
@@ -79,7 +92,12 @@ def search_symbol(query: str) -> str | None:
     # yfinance hides broken answers as an empty result, which must not be mistaken for "no match"
     if "quotes" not in search.response:
         raise DepotRiskError(f"{message}: the answer has no result list")
-    return search.quotes[0]["symbol"] if search.quotes else None
+    return search.quotes[0] if search.quotes else None
+
+
+def search_symbol(query: str) -> str | None:
+    quote = search_quote(query)
+    return quote["symbol"] if quote else None
 
 
 def get_info_for(ticker: str) -> dict[str, str | float | None]:
@@ -99,6 +117,9 @@ def get_info_for(ticker: str) -> dict[str, str | float | None]:
     except (ExchangeRateError, RateLimitError):
         raise  # not a problem with the ticker
     except Exception as e:
+        status = _http_status(e)
+        if status not in (None, 404):  # 404: Yahoo does not know the ticker
+            raise DepotRiskError(f"Yahoo Finance failed for {ticker} (HTTP {status}). Please retry later.") from e
         logger.error(f"Failed to get price for {ticker}: {e}")
         return {"Price": float("nan"), "Sektor": None, "Standort": None}
 

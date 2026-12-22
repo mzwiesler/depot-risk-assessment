@@ -207,25 +207,52 @@ class TestCli:
     @pytest.mark.parametrize(
         ("found", "exit_code", "output"),
         [
-            ({"A1": "AAA", "Two Words": "BBB"}, 0, "A1: AAA\nTwo Words: BBB\n"),
-            ({"A1": "AAA"}, 1, "A1: AAA\nTwo Words: not found\n"),
+            (
+                {
+                    "ISIN1": {"symbol": "AAA", "shortname": "Alpha AG", "exchDisp": "XETRA"},
+                    "Two Words": {"symbol": "B"},
+                },
+                0,
+                "ISIN1: AAA (Alpha AG, XETRA)\nTwo Words: B\n",
+            ),
+            ({"ISIN1": {"symbol": "AAA", "longname": "Alpha AG"}}, 1, "ISIN1: AAA (Alpha AG)\nTwo Words: not found\n"),
         ],
     )
     def test_lookup_prints_one_line_per_query(self, capsys, found, exit_code, output):
         with (
-            patch("depot_risk_assessment.finance_data.search_symbol", side_effect=found.get),
+            patch("depot_risk_assessment.finance_data.search_quote", side_effect=found.get),
             pytest.raises(SystemExit) as exit_info,
         ):
-            cli_main(["lookup", "A1", "Two Words"])
+            cli_main(["lookup", "ISIN1", "Two Words"])
         assert exit_info.value.code == exit_code
         assert capsys.readouterr().out == output
+
+    @pytest.mark.parametrize("wkn", ["716460", "A142N1", "basf11"])
+    def test_lookup_does_not_search_wkns(self, capsys, wkn):
+        with (
+            patch("depot_risk_assessment.finance_data.search_quote") as search,
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            cli_main(["lookup", wkn])
+        assert exit_info.value.code == 1
+        search.assert_not_called()
+        hint = "not found (Yahoo does not know WKNs, use the ISIN or the name)"
+        assert capsys.readouterr().out == f"{wkn}: {hint}\n"
+
+    def test_lookup_searches_a_six_letter_name(self, capsys):
+        with (
+            patch("depot_risk_assessment.finance_data.search_quote", return_value={"symbol": "SIE.DE"}),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            cli_main(["lookup", "Nvidia"])
+        assert exit_info.value.code == 0
 
     def test_lookup_reports_rate_limiting_without_traceback(self, capsys):
         with (
             patch("depot_risk_assessment.finance_data.yf.Search", side_effect=YFRateLimitError()),
             pytest.raises(SystemExit) as exit_info,
         ):
-            cli_main(["lookup", "A1"])
+            cli_main(["lookup", "SAP SE"])
         assert exit_info.value.code == 1
         err = capsys.readouterr().err
         assert "rate limiting" in err and "Traceback" not in err

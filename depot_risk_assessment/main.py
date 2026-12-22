@@ -14,6 +14,7 @@ from depot_risk_assessment.depot import (
     split_etfs,
 )
 from depot_risk_assessment.etf_handling import ETFHandler
+from depot_risk_assessment.isin_cache import is_isin, normalize_isin
 from depot_risk_assessment.mapping import sector_mapping
 from depot_risk_assessment.merge import merge_all_etfs
 from depot_risk_assessment.settings import (
@@ -36,7 +37,9 @@ def load_isin_cache(path: pathlib.Path) -> pd.DataFrame:
         return pd.DataFrame(columns=ISIN_CACHE_COLUMNS, dtype=object)
     # dtype=str: a column that is empty in the whole file (e.g. no symbol found yet) must stay a text column
     cache = pd.read_csv(path, header="infer", sep=",", dtype=str)
-    cache = cache.dropna(subset=["ISIN"]).drop_duplicates(subset=["ISIN"])
+    # earlier versions also stored rows for cash and currencies, which would be merged onto them forever
+    cache["ISIN"] = cache["ISIN"].map(normalize_isin)
+    cache = cache[cache["ISIN"].map(is_isin).astype(bool)].drop_duplicates(subset=["ISIN"])
     logger.info(f"Loaded {len(cache)} cached ISIN records from {path}")
     return cache
 

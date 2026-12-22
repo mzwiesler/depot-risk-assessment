@@ -26,9 +26,12 @@ uv run depot-risk run                          # download -> process -> open das
 Steps 0–3 and `run` accept `--depot`, `--downloads`, `--isin-cache`, `--output` and `-v`; see
 `depot-risk <command> --help`.
 
-To find the Yahoo symbol for the `ticker` column, use `depot-risk lookup US67066G1040 "SAP SE"`. It takes ISINs,
-names or WKNs and prints one line each. Prefer the ISIN or the name: Yahoo's search does not really know WKNs, so a
-WKN is often not found, and a numeric one can match an unrelated stock.
+To find the Yahoo symbol for the `ticker` column, use `depot-risk lookup US67066G1040 "SAP SE"`. It takes ISINs or
+names and prints one line each, with name and exchange of the match so that a wrong hit is visible. Yahoo does not
+know WKNs, so these are not searched.
+
+`process` remembers Yahoo's answer for every ISIN in `data/isin_information.csv`, including "no result" (empty
+`Symbol`). To search such an ISIN again, delete its row or the whole file.
 
 Downloading uses Selenium with Chrome for Amundi, Invesco, HANetf and Xtrackers, so Chrome must be installed.
 By default only the ETFs you hold are downloaded (`--all` for every configured ETF). A composition file is replaced

@@ -50,7 +50,8 @@ line-ending = "auto"
 testpaths = ["tests"]
 markers = ["live: needs network access; run with `pytest -m live`"]
 addopts = "-m 'not live'"
-# Warnings raised by this package are errors, see tests/conftest.py.
+# Warnings raised by this package are errors. The module part is a prefix; "__main__" is the dashboard under Streamlit.
+filterwarnings = ["error:::depot_risk_assessment", "error:::__main__"]
 
 [build-system]
 requires = ["hatchling"]

@@ -40,7 +40,7 @@ def _lookup(holdings: pd.DataFrame, search, cache: pd.DataFrame | None = None, i
     return result, [c.args[0] for c in search_mock.call_args_list]
 
 
-@pytest.mark.parametrize("isin", [None, float("nan"), "", "-", "CASH_EUR", "us0378331005", APPLE + "0"])
+@pytest.mark.parametrize("isin", [None, float("nan"), "", "-", "CASH_EUR", APPLE + "0"])
 def test_only_real_isins_are_looked_up(isin):
     result, queries = _lookup(_holdings((isin, "EUR Cash")), lambda query: "X")
     assert queries == []
@@ -92,6 +92,12 @@ def test_rate_limit_stops_and_keeps_what_was_found(caplog):
     assert "rate limiting" in caplog.text
 
 
+def test_loading_the_cache_drops_rows_without_a_real_isin(tmp_path):
+    path = tmp_path / "cache.csv"
+    path.write_text(f"ISIN,Symbol,Sektor,Standort,Name\nCASH,CASH,,,Pathward Financial\n{APPLE.lower()},AAPL,,,Apple\n")
+    assert load_isin_cache(path)["ISIN"].tolist() == [APPLE]
+
+
 def test_loading_the_cache_drops_duplicate_and_missing_isins(tmp_path):
     path = tmp_path / "cache.csv"
     path.write_text(f"ISIN,Symbol,Sektor,Standort,Name\n{APPLE},AAPL,,,Apple\n{APPLE},APC.DE,,,Apple\n,CSH,,,Cash\n")
@@ -110,6 +116,16 @@ def _handler() -> ETFHandler:
     amundi = {"ISIN": [APPLE, MICROSOFT], "Name": ["Apple Inc", "Microsoft Corp"]}
     ishares = {"Emittententicker": ["NVDA", "TSM"], "Name": ["Nvidia Corp", "Taiwan Semiconductor"]}
     return ETFHandler(etfs=[etf("amundi", amundi, [None, None]), etf("iShares", ishares, ["IT", "IT"])])
+
+
+def test_a_differently_spelled_isin_gets_the_cached_yahoo_data():
+    cache = pd.DataFrame({"ISIN": [APPLE], "Symbol": ["AAPL"], "Sektor": [None], "Standort": [None], "Name": ["Apple"]})
+    handler = _handler()
+    handler.etfs[0].zusammensetzung["ISIN"] = [f" {APPLE.lower()}", MICROSOFT]
+    with patch("depot_risk_assessment.isin_cache.search_symbol", return_value=None) as search:
+        merged, _ = merge_all_etfs(handler, cache)
+    assert APPLE not in [c.args[0] for c in search.call_args_list]
+    assert merged.loc[merged["Emittententicker"] == "AAPL", "Wert"].tolist() == [600.0]
 
 
 @pytest.mark.parametrize("symbols", [{}, {APPLE: "AAPL"}], ids=["no symbol at all", "one symbol"])

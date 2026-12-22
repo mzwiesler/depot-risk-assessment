@@ -18,7 +18,7 @@ uv run depot-risk download       # stage 1: fetch ETF composition files into ./d
 uv run depot-risk process        # stage 2: prices + look-through -> ./data/depot_merged.csv (--eval-date, --strict)
 uv run depot-risk dashboard      # streamlit dashboard on ./data/depot_merged.csv
 uv run depot-risk run            # download + process + dashboard (--skip-download, --no-dashboard)
-uv run depot-risk lookup QUERY…  # Yahoo symbol for ISIN / name / WKN (exit 1 if one is not found)
+uv run depot-risk lookup QUERY…  # Yahoo symbol for ISIN / name, not WKN (exit 1 if one is not found)
 
 uv run pytest                    # offline; `-m live` runs the network tests
 uv run ruff check .
@@ -55,7 +55,8 @@ Output columns: `Emittententicker`, `Name`, `Sektor`, `Standort`, `Wert`, `Type`
   without a traceback.
 - **`settings.py`**: default paths (relative to the repo root).
 - **`ticker_config.py`**: Dict mapping WKN → `{editor, url, file_name}`. Add new ETFs here.
-- **`finance_data.py`** + **`isin_cache.py`**: all Yahoo access (yfinance). Rate limiting raises `RateLimitError`.
+- **`finance_data.py`** + **`isin_cache.py`**: all Yahoo access (yfinance). Rate limiting and refusals (401/429) raise
+  `RateLimitError`; yfinance's `hide_exceptions` is off so that HTTP errors never look like an empty answer.
   An ISIN without a Yahoo match is cached with an empty `Symbol`, so it is not searched again.
 - **`mapping.py`** + **`mappings.toml`** (in the package): country/sector normalization. Unmapped values are logged.
 - **`providers/`**: one class per provider with `read()` + `normalize()`, self-registered in `_base._REGISTRY`.

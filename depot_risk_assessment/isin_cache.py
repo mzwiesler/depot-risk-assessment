@@ -10,6 +10,14 @@ logger = logging.getLogger(__name__)
 _ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
 
 
+def normalize_isin(value: object) -> object:
+    return value.strip().upper() if isinstance(value, str) else value
+
+
+def is_isin(value: object) -> bool:
+    return isinstance(value, str) and _ISIN.fullmatch(value) is not None
+
+
 def get_info_from_yahoo(isin: str, name: str) -> dict[str, str | None]:
     """Symbol, sector and country of a holding, searched by ISIN and then by name. All None if Yahoo has no match."""
     symbol = search_symbol(isin)
@@ -26,10 +34,13 @@ def get_info_from_yahoo(isin: str, name: str) -> dict[str, str | None]:
 def get_infos_from_yahoo(df: pd.DataFrame, ex_info: pd.DataFrame) -> pd.DataFrame:
     """Look up the holdings of df that are not in the cache ex_info yet and return the new cache rows."""
     known = set(ex_info["ISIN"])
-    new_data = []
-    for isin, name in zip(df["ISIN"], df["Name"], strict=True):
-        if pd.isna(isin) or not _ISIN.fullmatch(isin) or isin in known:
-            continue  # cash and currency rows have no real ISIN
+    new_data, skipped = [], []
+    for isin, name in zip(df["ISIN"].map(normalize_isin), df["Name"], strict=True):
+        if not is_isin(isin):
+            skipped.append(isin)  # cash and currency rows have no real ISIN
+            continue
+        if isin in known:
+            continue
         try:
             y_info = get_info_from_yahoo(isin, name)
         except RateLimitError as e:
@@ -40,4 +51,6 @@ def get_infos_from_yahoo(df: pd.DataFrame, ex_info: pd.DataFrame) -> pd.DataFram
             continue
         known.add(isin)
         new_data.append({**y_info, "ISIN": isin, "Name": name})
+    if skipped:
+        logger.debug(f"Not looked up because they are no ISINs: {skipped}")
     return pd.DataFrame(new_data)
