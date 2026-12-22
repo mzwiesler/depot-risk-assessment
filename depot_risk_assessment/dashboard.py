@@ -13,7 +13,8 @@ UNKNOWN = "Unbekannt"
 
 @st.cache_data
 def load_data(path: str, mtime: float) -> pd.DataFrame:  # mtime busts the cache when the pipeline reruns
-    df = pd.read_csv(path)
+    # str: a column that is empty in every row must not become a float column
+    df = pd.read_csv(path, dtype={"Standort": str, "Sektor": str, "Type": str})
     # Rows without sector/country must stay visible, otherwise filters silently drop value from the totals.
     df[["Standort", "Sektor", "Type"]] = df[["Standort", "Sektor", "Type"]].fillna(UNKNOWN)
     return df
@@ -53,8 +54,7 @@ filtered_df = df[
 ]
 
 total_wert = filtered_df["Wert"].sum()
-grouped_wert = filtered_df.groupby(["Name"]).agg({"Wert": "sum"})["Wert"].to_frame()
-grouped_wert.reset_index(inplace=True)
+grouped_wert = filtered_df.groupby(["Name"]).agg({"Wert": "sum"}).reset_index()
 
 col1, col2, col3 = st.columns(3)
 col1.metric(label="Total Wert", value=f"€{total_wert:,.2f}")

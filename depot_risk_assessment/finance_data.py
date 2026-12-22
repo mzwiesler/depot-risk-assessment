@@ -1,7 +1,10 @@
+import contextlib
 import logging
+from collections.abc import Iterator
 
 import pandas as pd
 import yfinance as yf
+from yfinance.exceptions import YFRateLimitError
 
 from depot_risk_assessment.errors import DepotRiskError
 
@@ -17,6 +20,18 @@ class ExchangeRateError(DepotRiskError):
     pass
 
 
+class RateLimitError(DepotRiskError):
+    pass
+
+
+@contextlib.contextmanager
+def _report_rate_limit() -> Iterator[None]:
+    try:
+        yield
+    except YFRateLimitError as e:
+        raise RateLimitError("Yahoo Finance is rate limiting requests. Please retry later.") from e
+
+
 def _price_from(info: dict) -> float | None:
     for key in _PRICE_KEYS:
         value = info.get(key)
@@ -30,7 +45,10 @@ def _get_eur_rate(currency: str) -> float:
     if currency not in _eur_rates:
         message = f"No exchange rate found for currency {currency} (Yahoo symbol {currency}EUR=X)"
         try:
-            rate = _price_from(yf.Ticker(f"{currency}EUR=X").get_info())
+            with _report_rate_limit():
+                rate = _price_from(yf.Ticker(f"{currency}EUR=X").get_info())
+        except RateLimitError:
+            raise
         except Exception as e:
             raise ExchangeRateError(f"{message}: {e}") from e
         if rate is None:
@@ -42,9 +60,26 @@ def _get_eur_rate(currency: str) -> float:
 
 def get_ticker_info(ticker: str) -> dict:
     logger.debug(f"Getting info for {ticker}")
-    info = yf.Ticker(ticker).get_info()
+    with _report_rate_limit():
+        info = yf.Ticker(ticker).get_info()
     logger.debug(f"Info for {ticker} received")
     return info
+
+
+def search_symbol(query: str) -> str | None:
+    """Return the Yahoo symbol of the best match for an ISIN, WKN or name, or None if Yahoo has no match."""
+    message = f"Yahoo search for {query!r} failed"
+    try:
+        with _report_rate_limit():
+            search = yf.Search(query, max_results=1, news_count=0)
+    except RateLimitError:
+        raise
+    except Exception as e:
+        raise DepotRiskError(f"{message}: {e}") from e
+    # yfinance hides broken answers as an empty result, which must not be mistaken for "no match"
+    if "quotes" not in search.response:
+        raise DepotRiskError(f"{message}: the answer has no result list")
+    return search.quotes[0]["symbol"] if search.quotes else None
 
 
 def get_info_for(ticker: str) -> dict[str, str | float | None]:
@@ -61,7 +96,7 @@ def get_info_for(ticker: str) -> dict[str, str | float | None]:
             price = price / divisor
         if currency != "EUR":
             price = price * _get_eur_rate(currency)
-    except ExchangeRateError:
+    except (ExchangeRateError, RateLimitError):
         raise  # not a problem with the ticker
     except Exception as e:
         logger.error(f"Failed to get price for {ticker}: {e}")

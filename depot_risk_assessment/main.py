@@ -34,7 +34,9 @@ def load_isin_cache(path: pathlib.Path) -> pd.DataFrame:
     if not path.exists():
         logger.info(f"No ISIN cache at {path} yet, starting with an empty one")
         return pd.DataFrame(columns=ISIN_CACHE_COLUMNS, dtype=object)
-    cache = pd.read_csv(path, header="infer", sep=",")
+    # dtype=str: a column that is empty in the whole file (e.g. no symbol found yet) must stay a text column
+    cache = pd.read_csv(path, header="infer", sep=",", dtype=str)
+    cache = cache.dropna(subset=["ISIN"]).drop_duplicates(subset=["ISIN"])
     logger.info(f"Loaded {len(cache)} cached ISIN records from {path}")
     return cache
 

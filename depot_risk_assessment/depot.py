@@ -39,7 +39,6 @@ def read_depot(path: str | pathlib.Path) -> pd.DataFrame:
         header = pd.read_csv(io.StringIO(text), sep=";", nrows=0)
         validate_columns(header, REQUIRED_COLUMNS, context=str(path))
         _check_field_counts(text, len(header.columns), path)
-        # Quantities are read as raw text, so that pandas does not turn entries like "n/a" into "not held".
         quantity_columns = date_columns(header)
         for col in header.columns:
             if col not in quantity_columns and _DATE_LIKE.fullmatch(str(col)):
@@ -48,14 +47,23 @@ def read_depot(path: str | pathlib.Path) -> pd.DataFrame:
             io.StringIO(text),
             sep=";",
             index_col=False,  # otherwise a trailing ";" on every row shifts all columns by one
-            dtype={col: str for col in REQUIRED_COLUMNS},
-            converters={col: str.strip for col in quantity_columns},
+            # str: a label column that is empty in the whole file must not become a float column
+            dtype={col: str for col in [*REQUIRED_COLUMNS, "Sektor", "Standort"]},
+        )
+        # Quantities are read as raw text, so that pandas does not turn entries like "n/a" into "not held".
+        raw = pd.read_csv(
+            io.StringIO(text),
+            sep=";",
+            index_col=False,
+            dtype={col: str for col in quantity_columns},
+            keep_default_na=False,
+            na_values=[""],  # an unnamed column after a trailing ";" must count as empty
         )
     except pd.errors.EmptyDataError:
         raise PipelineValidationError(f"The depot file {path} is empty.") from None
     except pd.errors.ParserError as e:
         raise PipelineValidationError(f"Cannot read {path}: {str(e).strip()}") from None
-    depot[quantity_columns] = depot[quantity_columns].replace("", None)
+    depot[quantity_columns] = raw[quantity_columns].apply(lambda col: col.str.strip()).replace("", None)
     depot = depot.dropna(how="all").reset_index(drop=True)  # Excel leaves ";;;;" lines at the end
     depot["type"] = depot["type"].str.strip().str.lower()
     depot["info"] = depot["info"].str.strip().replace("", None).fillna(depot["ticker"])
@@ -152,8 +160,17 @@ def held_positions(depot: pd.DataFrame, eval_date: str) -> pd.DataFrame:
         index=depot.index,
         dtype=float,
     )
-    held = depot[quantity > 0].copy()
-    held[eval_date] = quantity[quantity > 0]
+    if decimal_dot:
+        read_as_decimal = [
+            wkn for wkn, raw in zip(depot["wkn"], depot[eval_date]) if _AMBIGUOUS.fullmatch(str(raw).strip())
+        ]
+        if read_as_decimal:
+            logger.info(
+                f"Quantities of wkn {read_as_decimal} read as decimals (e.g. 1.234 is one point two three four), "
+                "because other quantities in the depot use a decimal dot."
+            )
+    held = depot[quantity > 0]
+    held = held.assign(**{eval_date: quantity[quantity > 0]})
     untyped = held.loc[held["type"].fillna("") == "", "wkn"].tolist()
     if untyped:
         raise PipelineValidationError(f"Empty 'type' in the depot for wkn {untyped} (e.g. etf, aktie, etc, krypto).")

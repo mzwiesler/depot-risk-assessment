@@ -76,7 +76,8 @@ def merge_isin_group(
     if not dfs:
         return pd.DataFrame(), ex_isin_info
 
-    ex_isin_info["Emittententicker"] = ex_isin_info["Symbol"].str.split(".").str[0]
+    # not str.split(".").str[0]: that fails if no cached holding has a symbol
+    ex_isin_info["Emittententicker"] = ex_isin_info["Symbol"].str.replace(r"\..*", "", regex=True)
 
     if len(dfs) == 1:
         merged_isin = dfs[0]

@@ -1,53 +1,43 @@
 import logging
+import re
 
-import numpy as np
 import pandas as pd
-import yahooquery as yq
 
-from depot_risk_assessment.finance_data import get_ticker_info
+from depot_risk_assessment.finance_data import RateLimitError, get_ticker_info, search_symbol
 
 logger = logging.getLogger(__name__)
 
+_ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
 
-def get_info_from_yahoo(quote: str) -> dict | None:
-    try:
-        symbol = yq.search(quote)["quotes"][0]["symbol"]
-        info = get_ticker_info(symbol)
-        return {
-            "Symbol": symbol,
-            "Sektor": info.get("sector", None),
-            "Standort": info.get("country", None),
-        }
-    except KeyError as e:
-        logger.error(f"Getting info from yahoo for {quote} failed with Key Error: {e}")
-        return None
-    except IndexError as e:
-        logger.error(f"Getting info from yahoo for {quote} failed with {e}")
-        return None
+
+def get_info_from_yahoo(isin: str, name: str) -> dict[str, str | None]:
+    """Symbol, sector and country of a holding, searched by ISIN and then by name. All None if Yahoo has no match."""
+    symbol = search_symbol(isin)
+    if symbol is None and pd.notna(name):
+        logger.info(f"No Yahoo result for {isin}. Trying with name {name}")
+        symbol = search_symbol(name)
+    if symbol is None:
+        logger.info(f"No Yahoo result for {isin} ({name})")
+        return {"Symbol": None, "Sektor": None, "Standort": None}
+    info = get_ticker_info(symbol)
+    return {"Symbol": symbol, "Sektor": info.get("sector"), "Standort": info.get("country")}
 
 
 def get_infos_from_yahoo(df: pd.DataFrame, ex_info: pd.DataFrame) -> pd.DataFrame:
+    """Look up the holdings of df that are not in the cache ex_info yet and return the new cache rows."""
+    known = set(ex_info["ISIN"])
     new_data = []
-    try:
-        for i in range(len(df)):
-            stock_isin = df["ISIN"].iloc[i]
-            name = df["Name"].iloc[i]
-            if stock_isin is np.nan:
-                continue
-            if stock_isin in ex_info["ISIN"].values:
-                continue
-
-            y_info = get_info_from_yahoo(stock_isin)
-            if y_info is None:
-                logger.info(f"Getting info for {stock_isin} did return None. Trying with name {name}")
-                y_info = get_info_from_yahoo(name)
-            if y_info is None:
-                logger.info(f"Getting info for {stock_isin} with name {name} did return None")
-                continue
-            y_info["ISIN"] = stock_isin
-            y_info["Name"] = name
-            new_data.append(y_info)
-        return pd.DataFrame(new_data)
-    except Exception as e:
-        logger.exception(f"Error during ISIN resolution: {e}")
-        return pd.DataFrame(new_data)
+    for isin, name in zip(df["ISIN"], df["Name"]):
+        if pd.isna(isin) or not _ISIN.fullmatch(isin) or isin in known:
+            continue  # cash and currency rows have no real ISIN
+        try:
+            y_info = get_info_from_yahoo(isin, name)
+        except RateLimitError as e:
+            logger.warning(f"{e} Stopped the ISIN lookup after {len(new_data)} new entries.")
+            break
+        except Exception as e:
+            logger.warning(f"Yahoo lookup for {isin} ({name}) failed: {e}")
+            continue
+        known.add(isin)
+        new_data.append({**y_info, "ISIN": isin, "Name": name})
+    return pd.DataFrame(new_data)

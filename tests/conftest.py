@@ -1,5 +1,20 @@
+import pkgutil
+
 import pandas as pd
 import pytest
+
+import depot_risk_assessment
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Turn warnings raised by this package into errors.
+
+    Done here because the module part of a pytest warning filter is matched literally, so a single entry in
+    pyproject.toml would not cover the submodules. "__main__" is the dashboard script as run by Streamlit.
+    """
+    modules = pkgutil.walk_packages(depot_risk_assessment.__path__, "depot_risk_assessment.")
+    for name in ["depot_risk_assessment", "__main__", *(module.name for module in modules)]:
+        config.addinivalue_line("filterwarnings", f"error:::{name}")
 
 
 @pytest.fixture

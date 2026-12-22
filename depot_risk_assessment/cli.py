@@ -1,4 +1,4 @@
-"""Single entry point for the whole flow: `depot-risk check | download | process | dashboard | run`."""
+"""Single entry point for the whole flow: `depot-risk check | download | process | dashboard | run | lookup`."""
 
 import argparse
 import logging
@@ -125,8 +125,23 @@ def cmd_run(args: argparse.Namespace) -> int:
     return cmd_dashboard(args)
 
 
+def cmd_lookup(args: argparse.Namespace) -> int:
+    from depot_risk_assessment.finance_data import search_symbol
+
+    exit_code = 0
+    for query in args.queries:
+        symbol = search_symbol(query)
+        if symbol is None:
+            exit_code = 1
+        print(f"{query}: {symbol or 'not found'}")
+    return exit_code
+
+
 def build_parser() -> argparse.ArgumentParser:
-    paths = argparse.ArgumentParser(add_help=False)
+    verbose = argparse.ArgumentParser(add_help=False)
+    verbose.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+
+    paths = argparse.ArgumentParser(add_help=False, parents=[verbose])
     paths.add_argument("--depot", type=pathlib.Path, default=settings.DEPOT_PATH, help="holdings CSV (%(default)s)")
     paths.add_argument(
         "--isin-cache", type=pathlib.Path, default=settings.ISIN_CACHE_PATH, help="Yahoo lookup cache (%(default)s)"
@@ -135,7 +150,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--downloads", type=pathlib.Path, default=settings.DOWNLOADS_DIR, help="ETF composition files (%(default)s)"
     )
     paths.add_argument("--output", type=pathlib.Path, default=settings.OUTPUT_PATH, help="merged CSV (%(default)s)")
-    paths.add_argument("-v", "--verbose", action="store_true", help="debug logging")
 
     eval_date = argparse.ArgumentParser(add_help=False)
     eval_date.add_argument(
@@ -170,6 +184,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--skip-download", action="store_true", help="reuse the files already in the downloads folder")
     run.add_argument("--no-dashboard", action="store_true", help="stop after writing the merged CSV")
     run.set_defaults(func=cmd_run)
+    lookup = sub.add_parser("lookup", parents=[verbose], help="find the Yahoo symbol of an ISIN, WKN or name")
+    lookup.add_argument("queries", nargs="+", metavar="QUERY", help="ISIN, WKN or name")
+    lookup.set_defaults(func=cmd_lookup)
     return parser
 
 

@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from depot_risk_assessment.cli import main as cli_main
-from depot_risk_assessment.depot import held_positions, read_depot
+from depot_risk_assessment.depot import enrich_with_market_data, held_positions, read_depot
 from depot_risk_assessment.download_main import DownloadError, download_compositions
 from depot_risk_assessment.errors import DepotRiskError
 from depot_risk_assessment.finance_data import get_info_for
@@ -48,6 +48,14 @@ def _two_dates(tmp_path: pathlib.Path, rows: list[tuple[str, str]]):
 def test_decimal_dot_proven_by_the_file_is_read_as_decimal(tmp_path):
     held = _two_dates(tmp_path, [("", "9.9999999"), ("", "99.99"), ("", "999.999"), ("", "1.234")])
     assert held["01.07.2026"].tolist() == [9.9999999, 99.99, 999.999, 1.234]
+
+
+def test_dot_read_as_decimal_is_logged_once_with_the_wkns(tmp_path, caplog):
+    with caplog.at_level(logging.INFO, logger="depot_risk_assessment.depot"):
+        _two_dates(tmp_path, [("", "207.123"), ("", "99.99"), ("", "1.000")])
+    messages = [r.getMessage() for r in caplog.records if "decimal" in r.getMessage()]
+    assert len(messages) == 1
+    assert "['W0', 'W2']" in messages[0]
 
 
 @pytest.mark.parametrize("proof", ["12.34", "1.2345", "0.5", "0.123"])
@@ -216,3 +224,12 @@ def test_failed_download_in_run_mentions_skip_download(tmp_path, capsys):
 def test_line_endings(tmp_path, newline):
     content = (HEADER + "ABC123;A.DE;A;aktie;1\nDEF456;B.DE;B;aktie;2\n").replace("\n", newline)
     assert _held(tmp_path, content)["wkn"].tolist() == ["ABC123", "DEF456"]
+
+
+@pytest.mark.parametrize("column", ["Sektor", "Standort"])
+def test_completely_empty_label_column_is_filled_from_yahoo(tmp_path, column):
+    depot = read_depot(_depot(tmp_path, f"wkn;ticker;info;type;01.01.2026;{column}\nABC123;A.DE;A;aktie;2;\n"))
+    infos = pd.DataFrame({"Price": [10.0], "Sektor": ["Technology"], "Standort": ["Germany"]})
+    with patch("depot_risk_assessment.depot.get_infos_for", return_value=infos):
+        enriched = enrich_with_market_data(held_positions(depot, "01.01.2026"), "01.01.2026")
+    assert enriched[column].tolist() == infos[column].tolist()

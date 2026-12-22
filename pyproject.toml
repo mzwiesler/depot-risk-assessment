@@ -2,24 +2,24 @@
 name = "depot-risk-assessment"
 version = "0.1.0"
 description = "Project to determine the risk of a portfolio with ETFs"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENCE"]
 requires-python = ">=3.12"
 dependencies = [
-    "cleanco>=2.3",
-    "curl-cffi>=0.13.0",
-    "ipykernel>=6.29.5",
-    "openpyxl>=3.1.5",
-    "plotly>=6.0.1",
-    "requests>=2.31",
-    "selenium>=4.40.0",
-    "streamlit>=1.43.2",
-    "yahooquery>=2.4.1",
-    "yfinance>=1.1.0",
+    "openpyxl>=3.1",
+    "pandas>=3.1",
+    "plotly>=7.2",
+    "requests>=2.34",
+    "selenium>=4.55",
+    "streamlit>=1.69",
+    "yfinance>=1.9",
 ]
 [project.scripts]
 depot-risk = "depot_risk_assessment.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+dev = ["pytest>=9.2", "ruff>=0.17"]
 
 [tool.ruff]
 # Exclude a variety of commonly ignored directories.
@@ -49,6 +49,12 @@ indent-style = "space"
 skip-magic-trailing-comma = false
 # Like Black, automatically detect the appropriate line ending.
 line-ending = "auto"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: needs network access; run with `pytest -m live`"]
+addopts = "-m 'not live'"
+# Warnings raised by this package are errors, see tests/conftest.py.
 
 [build-system]
 requires = ["hatchling"]

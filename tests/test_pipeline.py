@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
+from yfinance.exceptions import YFRateLimitError
 
 from depot_risk_assessment.cli import main as cli_main
 from depot_risk_assessment.depot import held_positions, read_depot, resolve_eval_date, split_etfs
@@ -203,6 +204,32 @@ class TestSameWknInTwoRows:
 
 
 class TestCli:
+    @pytest.mark.parametrize(
+        ("found", "exit_code", "output"),
+        [
+            ({"A1": "AAA", "Two Words": "BBB"}, 0, "A1: AAA\nTwo Words: BBB\n"),
+            ({"A1": "AAA"}, 1, "A1: AAA\nTwo Words: not found\n"),
+        ],
+    )
+    def test_lookup_prints_one_line_per_query(self, capsys, found, exit_code, output):
+        with (
+            patch("depot_risk_assessment.finance_data.search_symbol", side_effect=found.get),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            cli_main(["lookup", "A1", "Two Words"])
+        assert exit_info.value.code == exit_code
+        assert capsys.readouterr().out == output
+
+    def test_lookup_reports_rate_limiting_without_traceback(self, capsys):
+        with (
+            patch("depot_risk_assessment.finance_data.yf.Search", side_effect=YFRateLimitError()),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            cli_main(["lookup", "A1"])
+        assert exit_info.value.code == 1
+        err = capsys.readouterr().err
+        assert "rate limiting" in err and "Traceback" not in err
+
     def test_check_is_offline_and_succeeds(self, workspace, capsys):
         with pytest.raises(SystemExit) as exit_info:
             cli_main(["check", "--depot", str(workspace["depot"]), "--downloads", str(workspace["downloads"])])
@@ -239,3 +266,15 @@ def test_dashboard_uses_the_shared_unresolved_type(tmp_path, monkeypatch):
     app = AppTest.from_file(str(dashboard)).run(timeout=30)
     assert not app.exception
     assert any("SOME FUND" in w.value for w in app.warning)
+
+
+def test_dashboard_shows_completely_empty_label_columns_as_unknown(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    output = tmp_path / "merged.csv"
+    output.write_text("Emittententicker,Name,Sektor,Standort,Wert,Type\nX,SOME FUND,NA,NA,1.0,ETF\n")
+    monkeypatch.setenv("DEPOT_MERGED_PATH", str(output))
+    dashboard = pathlib.Path(__file__).parent.parent / "depot_risk_assessment" / "dashboard.py"
+    app = AppTest.from_file(str(dashboard)).run(timeout=30)
+    assert not app.exception
+    assert app.multiselect[1].options == ["Unbekannt"]
