@@ -10,12 +10,14 @@ logger = logging.getLogger(__name__)
 _ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
 
 
-def normalize_isin(value: object) -> object:
-    return value.strip().upper() if isinstance(value, str) else value
-
-
 def is_isin(value: object) -> bool:
     return isinstance(value, str) and _ISIN.fullmatch(value) is not None
+
+
+def normalize_isin(value: object) -> object:
+    """Strip and upper-case an ISIN; anything else is returned unchanged."""
+    isin = value.strip().upper() if isinstance(value, str) else value
+    return isin if is_isin(isin) else value
 
 
 def get_info_from_yahoo(isin: str, name: str) -> dict[str, str | None]:
