@@ -10,6 +10,14 @@ logger = logging.getLogger(__name__)
 _ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
 
 
+class LookupInterrupted(KeyboardInterrupt):
+    """Ctrl+C during the lookup. `found` has the new cache rows so far, so that they can be saved."""
+
+    def __init__(self, found: pd.DataFrame) -> None:
+        super().__init__()
+        self.found = found
+
+
 def is_isin(value: object) -> bool:
     return isinstance(value, str) and _ISIN.fullmatch(value) is not None
 
@@ -36,23 +44,29 @@ def get_info_from_yahoo(isin: str, name: str) -> dict[str, str | None]:
 def get_infos_from_yahoo(df: pd.DataFrame, ex_info: pd.DataFrame) -> pd.DataFrame:
     """Look up the holdings of df that are not in the cache ex_info yet and return the new cache rows."""
     known = set(ex_info["ISIN"])
-    new_data, skipped = [], []
+    names, skipped = {}, []
     for isin, name in zip(df["ISIN"].map(normalize_isin), df["Name"], strict=True):
         if not is_isin(isin):
             skipped.append(isin)  # cash and currency rows have no real ISIN
-            continue
-        if isin in known:
-            continue
-        try:
-            y_info = get_info_from_yahoo(isin, name)
-        except RateLimitError as e:
-            logger.warning(f"{e} Stopped the ISIN lookup after {len(new_data)} new entries.")
-            break
-        except Exception as e:
-            logger.warning(f"Yahoo lookup for {isin} ({name}) failed: {e}")
-            continue
-        known.add(isin)
-        new_data.append({**y_info, "ISIN": isin, "Name": name})
+        elif isin not in known:
+            names.setdefault(isin, name)
     if skipped:
         logger.debug(f"Not looked up because they are no ISINs: {skipped}")
+    if names:
+        logger.info(f"Looking up {len(names)} ISINs on Yahoo, which can take minutes. The answers are kept.")
+
+    new_data = []
+    try:
+        for isin, name in names.items():
+            try:
+                y_info = get_info_from_yahoo(isin, name)
+            except RateLimitError as e:
+                logger.warning(f"{e} Stopped the ISIN lookup after {len(new_data)} new entries.")
+                break
+            except Exception as e:
+                logger.warning(f"Yahoo lookup for {isin} ({name}) failed: {e}")
+                continue
+            new_data.append({**y_info, "ISIN": isin, "Name": name})
+    except KeyboardInterrupt:
+        raise LookupInterrupted(pd.DataFrame(new_data)) from None
     return pd.DataFrame(new_data)

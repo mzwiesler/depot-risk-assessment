@@ -10,6 +10,7 @@ import pytest
 import requests
 
 from depot_risk_assessment import providers
+from depot_risk_assessment.cli import main as cli_main
 from depot_risk_assessment.download_main import download_compositions
 from depot_risk_assessment.errors import DepotRiskError, DownloadError
 from depot_risk_assessment.providers import get_provider
@@ -75,6 +76,29 @@ def test_failed_download_keeps_previous_and_unrelated_files(downloads, caplog, f
     }
     assert "BAD001" in caplog.text and reason in caplog.text
     assert ("Traceback" in caplog.text) == (failure in ["bug", "nothing"])
+
+
+@pytest.mark.parametrize("command", ["run", "download"])
+@pytest.mark.parametrize("without_file", [[], ["NEW001"], ["TYPO01"]], ids=["older files", "no file", "typo"])
+def test_the_error_only_promises_to_continue_if_every_failed_etf_has_a_file(
+    downloads, monkeypatch, capsys, command, without_file
+):
+    """BAD001 has an older file."""
+    refused = EtfSource("fake", "refused")
+    config = {"GOOD01": GOOD, "BAD001": refused, "NEW001": refused, "TYPO01": EtfSource("typo", "ok")}
+    config = {wkn: source for wkn, source in config.items() if wkn in ["GOOD01", "BAD001", *without_file]}
+    monkeypatch.setattr("depot_risk_assessment.cli.ticker_config", config)
+    with pytest.raises(SystemExit) as exit_info:
+        cli_main([command, "--depot", str(downloads / "none.csv"), "--downloads", str(downloads)])
+    assert exit_info.value.code == 1
+    message = capsys.readouterr().err.splitlines()[-1]
+    assert f"Download failed for {['BAD001', *without_file]}" in message
+    assert "`depot-risk run --skip-download`" in message
+    if without_file:
+        assert f"no previous file for {without_file}" in message
+        assert "by hand" in message and "remove" in message and "ticker_config.py" in message
+    else:
+        assert message.endswith("Their previous files are kept; `depot-risk run --skip-download` continues with them.")
 
 
 def test_creates_missing_directory(downloads):

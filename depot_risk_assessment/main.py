@@ -13,8 +13,8 @@ from depot_risk_assessment.depot import (
     resolve_eval_date,
     split_etfs,
 )
-from depot_risk_assessment.etf_handling import load_etf_holdings
-from depot_risk_assessment.isin_cache import is_isin, normalize_isin
+from depot_risk_assessment.etf_handling import read_compositions, scale_compositions
+from depot_risk_assessment.isin_cache import LookupInterrupted, is_isin, normalize_isin
 from depot_risk_assessment.labels import canonical_country, canonical_sector
 from depot_risk_assessment.merge import merge_all_etfs
 from depot_risk_assessment.settings import (
@@ -25,7 +25,7 @@ from depot_risk_assessment.settings import (
     UNRESOLVED_ETF_TYPE,
 )
 from depot_risk_assessment.ticker_config import EtfSource
-from depot_risk_assessment.validation import PipelineValidationError, validate_value_balance
+from depot_risk_assessment.validation import PipelineValidationError, validate_columns, validate_value_balance
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,13 @@ def load_isin_cache(path: pathlib.Path) -> pd.DataFrame:
         logger.info(f"No ISIN cache at {path} yet, starting with an empty one")
         return pd.DataFrame(columns=ISIN_CACHE_COLUMNS, dtype=object)
     # dtype=str: a column that is empty in the whole file (e.g. no symbol found yet) must stay a text column
-    cache = pd.read_csv(path, header="infer", sep=",", dtype=str)
+    try:
+        cache = pd.read_csv(path, header="infer", sep=",", dtype=str)
+        validate_columns(cache, ["ISIN", "Symbol", "Sektor", "Standort"])
+    except (ValueError, PipelineValidationError) as e:  # all errors of pandas for an unreadable file are ValueErrors
+        raise PipelineValidationError(
+            f"Cannot read the ISIN cache {path}: {e}. Delete the file, and the next run creates a new one."
+        ) from e
     # earlier versions also stored rows for cash and currencies, which would be merged onto them forever
     cache["ISIN"] = cache["ISIN"].map(normalize_isin)
     cache = cache[cache["ISIN"].map(is_isin).astype(bool)].drop_duplicates(subset=["ISIN"])
@@ -109,12 +115,18 @@ def run_pipeline(
             raise PipelineValidationError(message)
         logger.warning(message)
 
-    depot = enrich_with_market_data(depot, eval_date)
+    # Read all files before the first request to Yahoo, so that a missing or invalid one is reported at once.
+    compositions = read_compositions(etf_config, pathlib.Path(downloads_dir))
+    isin_cache_path = pathlib.Path(isin_cache_path)
+    isin_cache = load_isin_cache(isin_cache_path)
 
-    etfs = load_etf_holdings(etf_config, pathlib.Path(downloads_dir), depot)
-    isin_cache = load_isin_cache(pathlib.Path(isin_cache_path))
-    etf_positions, isin_cache = merge_all_etfs(etfs, isin_cache)
-    save_isin_cache(isin_cache, pathlib.Path(isin_cache_path))
+    depot = enrich_with_market_data(depot, eval_date)
+    try:
+        etf_positions, isin_cache, not_looked_up = merge_all_etfs(scale_compositions(compositions, depot), isin_cache)
+    except LookupInterrupted as e:
+        save_isin_cache(pd.concat([isin_cache, e.found], ignore_index=True), isin_cache_path)
+        raise
+    save_isin_cache(isin_cache, isin_cache_path)
 
     depot_merged = pd.concat([etf_positions, single_positions(depot, unresolved)], ignore_index=True)
     validate_value_balance(depot_merged["Wert"].sum(), depot["Wert"].sum(), context="the final depot merge")
@@ -130,6 +142,12 @@ def run_pipeline(
     summary = depot_merged.groupby("Type")["Wert"].sum().sort_values(ascending=False)
     logger.info("Value by type:\n" + "\n".join(f"  {t:<24} €{v:>14,.2f}" for t, v in summary.items()))
     logger.info(f"Wrote {len(depot_merged)} positions (total €{depot_merged['Wert'].sum():,.2f}) to {output_path}")
+    if len(not_looked_up) > 0:
+        logger.warning(
+            f"The result is incomplete: {len(not_looked_up)} holding(s) worth €{not_looked_up.sum():,.2f} could not be "
+            "looked up on Yahoo. The same company may appear twice, and sectors or countries may be missing. "
+            "Run `depot-risk process` later to complete it."
+        )
     return depot_merged
 
 

@@ -10,7 +10,7 @@ from depot_risk_assessment.validation import (
 
 class TestValidateValueBalance:
     def test_passes_within_tolerance(self):
-        # Should not raise when delta is within default tolerance of 1.0
+        # Should not raise when delta is within the given tolerance (the default is 0.01)
         validate_value_balance(100.5, 100.0, tolerance=1.0)
 
     def test_passes_at_exact_match(self):

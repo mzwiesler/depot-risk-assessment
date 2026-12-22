@@ -23,6 +23,13 @@ def _download_one(source: EtfSource, target: pathlib.Path) -> None:
         os.replace(downloaded, target)
 
 
+def _has_file(wkn: str, source: EtfSource, directory: pathlib.Path) -> bool:
+    try:
+        return composition_path(wkn, source, directory).exists()
+    except DepotRiskError:  # unknown provider
+        return False
+
+
 def download_compositions(ticker_config: dict[str, EtfSource], directory: pathlib.Path) -> None:
     """Download every ETF in ticker_config into directory; raise DownloadError listing failures.
 
@@ -48,7 +55,18 @@ def download_compositions(ticker_config: dict[str, EtfSource], directory: pathli
 
     count = len(ticker_config)
     if failed:
-        raise DownloadError(f"Download failed for {failed} ({count - len(failed)}/{count} succeeded)")
+        summary = f"Download failed for {failed} ({count - len(failed)}/{count} succeeded)."
+        without_file = [wkn for wkn in failed if not _has_file(wkn, ticker_config[wkn], directory)]
+        if not without_file:
+            raise DownloadError(
+                f"{summary} Their previous files are kept; `depot-risk run --skip-download` continues with them."
+            )
+        raise DownloadError(
+            f"{summary} There is no previous file for {without_file}. If you hold the ETF, save the file by hand "
+            "(`depot-risk check` shows its name; for Invesco, the ERROR line above has the steps), or remove the entry "
+            "from ticker_config.py to keep the ETF as a single position. Then continue with "
+            "`depot-risk run --skip-download`."
+        )
     logger.info(f"All {count} downloads completed successfully into {directory}")
 
 

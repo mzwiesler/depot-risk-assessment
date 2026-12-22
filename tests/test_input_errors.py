@@ -10,9 +10,9 @@ import pytest
 from depot_risk_assessment.cli import main as cli_main
 from depot_risk_assessment.depot import enrich_with_market_data, held_positions, read_depot
 from depot_risk_assessment.download_main import download_compositions
-from depot_risk_assessment.errors import DepotRiskError, DownloadError
+from depot_risk_assessment.errors import DepotRiskError
 from depot_risk_assessment.finance_data import get_info_for
-from depot_risk_assessment.main import run_pipeline, save_isin_cache
+from depot_risk_assessment.main import load_isin_cache, run_pipeline, save_isin_cache
 from depot_risk_assessment.validation import PipelineValidationError
 
 HEADER = "wkn;ticker;info;type;01.01.2026\n"
@@ -195,16 +195,67 @@ def test_downloads_path_that_is_a_file_fails_cleanly(tmp_path):
     assert "\n" not in str(error.value)
 
 
-def test_failed_download_in_run_mentions_skip_download(tmp_path, capsys):
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [("", "No columns"), ("Symbol,Sektor,Standort\nAAPL,,\n", "ISIN"), ("ISIN\nUS0378331005\n", "Symbol")],
+    ids=["empty", "no ISIN", "ISIN only"],
+)
+def test_unusable_isin_cache_names_the_file(tmp_path, content, reason):
+    path = tmp_path / "isin.csv"
+    path.write_text(content)
+    with pytest.raises(DepotRiskError, match=rf"isin\.csv.*{reason}") as error:
+        load_isin_cache(path)
+    assert "Delete" in str(error.value)
+
+
+@pytest.mark.parametrize("path", ["folder", "folder/depot.csv/out.csv"], ids=["a folder", "below a file"])
+def test_unusable_output_path_is_reported_in_one_line(tmp_path, capsys, path):
+    (tmp_path / "folder").mkdir()
+    depot = _depot(tmp_path / "folder", HEADER + "ABC123;A.DE;A;aktie;1\n")
+    infos = pd.DataFrame({"Price": [10.0], "Sektor": ["Technology"], "Standort": ["Germany"]})
+    paths = {"--depot": depot, "--isin-cache": tmp_path / "isin.csv", "--output": tmp_path / path}
     with (
-        patch(
-            "depot_risk_assessment.download_main.download_compositions",
-            side_effect=DownloadError("Download failed for ['X']"),
-        ),
-        pytest.raises(SystemExit),
+        patch("depot_risk_assessment.depot.get_infos_for", return_value=infos),
+        pytest.raises(SystemExit) as exit_info,
     ):
-        cli_main(["run", "--depot", str(tmp_path / "none.csv"), "--no-dashboard"])
-    assert "--skip-download" in capsys.readouterr().err  # the CLI replaces log handlers
+        cli_main(["process", *[str(part) for pair in paths.items() for part in pair]])
+    assert exit_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "ERROR" in err.splitlines()[-1] and str(tmp_path / "folder") in err.splitlines()[-1]
+
+
+def test_a_folder_as_depot_is_reported_in_one_line(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli_main(["check", "--depot", str(tmp_path)])
+    assert exit_info.value.code == 1
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.endswith(f"Is a directory: {tmp_path}")
+
+
+@pytest.mark.parametrize("wkn", ["A142N1 ", " a142n1", "A142N1"])
+def test_wkn_and_ticker_are_read_without_spaces_and_the_wkn_in_upper_case(tmp_path, wkn):
+    held = _held(tmp_path, HEADER + f"{wkn}; QDVE.DE ;x;etf;5\n")
+    assert held[["wkn", "ticker"]].values.tolist() == [["A142N1", "QDVE.DE"]]
+
+
+@pytest.mark.parametrize("ticker", ["", "  "])
+def test_held_row_without_ticker_names_the_wkn(tmp_path, ticker):
+    """Or the info, if the row has no WKN either."""
+    rows = f"SOLD;{ticker};S;aktie;\n716460;{ticker};SAP;aktie;5\n;{ticker};Some Fund;etf;1\n"
+    with pytest.raises(PipelineValidationError, match=r"Empty 'ticker'.*\['716460', 'Some Fund'\]"):
+        _held(tmp_path, HEADER + rows)
+
+
+def test_the_logged_value_is_said_to_be_of_today(tmp_path, caplog):
+    held = _held(tmp_path, HEADER + "ABC123;A.DE;A;aktie;2\n")
+    infos = pd.DataFrame({"Price": [10.0], "Sektor": [None], "Standort": [None]})
+    with (
+        caplog.at_level(logging.INFO),
+        patch("depot_risk_assessment.depot.get_infos_for", return_value=infos),
+    ):
+        enrich_with_market_data(held, "01.01.2026")
+    assert "quantities of 01.01.2026 at today's prices: €20.00" in caplog.text
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])

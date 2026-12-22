@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from depot_risk_assessment import settings
-from depot_risk_assessment.errors import DepotRiskError, DownloadError
+from depot_risk_assessment.errors import DepotRiskError
 from depot_risk_assessment.ticker_config import EtfSource, ticker_config
 
 logger = logging.getLogger(__name__)
@@ -104,22 +104,22 @@ def cmd_process(args: argparse.Namespace) -> int:
 
 
 def cmd_dashboard(args: argparse.Namespace) -> int:
-    if not args.output.exists():
-        logger.error(f"{args.output} does not exist yet. Run `depot-risk process` first.")
+    if not args.output.is_file():
+        logger.error(f"There is no file {args.output}. Run `depot-risk process` first.")
         return 1
     dashboard = pathlib.Path(__file__).parent / "dashboard.py"
     env = {**os.environ, "DEPOT_MERGED_PATH": str(args.output)}
-    return subprocess.call([sys.executable, "-m", "streamlit", "run", str(dashboard)], env=env)
+    # Without an address, Streamlit shows the depot to the whole network.
+    options = ["--server.address", "localhost", "--browser.gatherUsageStats", "false"]
+    try:
+        return subprocess.call([sys.executable, "-m", "streamlit", "run", str(dashboard), *options], env=env)
+    except KeyboardInterrupt:  # Ctrl+C is the normal way to close the dashboard; Streamlit has received it, too
+        return 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
     if not args.skip_download:
-        try:
-            cmd_download(args)
-        except DownloadError as e:
-            raise DownloadError(
-                f"{e}. Previous files are kept; `depot-risk run --skip-download` continues with them."
-            ) from e
+        cmd_download(args)
     cmd_process(args)
     if args.no_dashboard:
         return 0
@@ -203,10 +203,15 @@ def main(argv: list[str] | None = None) -> None:
     _setup_logging(args.verbose)
     try:
         sys.exit(args.func(args))
-    except (DepotRiskError, FileNotFoundError) as e:
-        # Expected, user-fixable problems (missing files, validation or download errors): no traceback.
+    except KeyboardInterrupt:
+        logger.error("Interrupted")
+        sys.exit(130)
+    except (DepotRiskError, OSError) as e:
+        # Expected, user-fixable problems (missing or unwritable files, validation or download errors): no traceback.
         logger.debug("Details", exc_info=True)
-        logger.error(str(e))
+        # The system's own errors have a reason and a path, e.g. "Permission denied: data/depot_merged.csv"
+        has_path = isinstance(e, OSError) and e.strerror and e.filename
+        logger.error(f"{e.strerror}: {e.filename}" if has_path else str(e))
         sys.exit(1)
 
 

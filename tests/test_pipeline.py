@@ -9,11 +9,14 @@ import pytest
 from yfinance.exceptions import YFRateLimitError
 
 from depot_risk_assessment.cli import main as cli_main
+from depot_risk_assessment.dashboard_data import UNKNOWN, read_merged
 from depot_risk_assessment.depot import held_positions, read_depot, resolve_eval_date, split_etfs
+from depot_risk_assessment.errors import DepotRiskError
+from depot_risk_assessment.finance_data import RateLimitError
 from depot_risk_assessment.main import run_pipeline, single_positions
 from depot_risk_assessment.schemas import OUTPUT_COLUMNS
 from depot_risk_assessment.settings import UNRESOLVED_ETF_TYPE
-from depot_risk_assessment.ticker_config import EtfSource
+from depot_risk_assessment.ticker_config import EtfSource, ticker_config
 from depot_risk_assessment.validation import PipelineValidationError
 from tests.compositions import write_amundi, write_ishares, write_xtrackers
 
@@ -24,6 +27,7 @@ TICKER_CONFIG = {
 }
 
 USA = "Vereinigte Staaten"
+APPLE, MICROSOFT = "US0378331005", "US5949181045"
 
 PRICES = {
     "XTR.DE": {"Price": 100.0, "Sektor": None, "Standort": None},
@@ -74,10 +78,12 @@ def workspace(tmp_path: pathlib.Path) -> dict[str, pathlib.Path]:
     return {"depot": depot, "downloads": downloads, "isin_cache": isin_cache, "output": tmp_path / "out.csv"}
 
 
-def _run(workspace: dict[str, pathlib.Path], **kwargs: object) -> pd.DataFrame:
+def _run(workspace: dict[str, pathlib.Path], search=lambda query: None, **kwargs: object) -> pd.DataFrame:
+    """Run the pipeline; search answers the Yahoo search for an ISIN or a name with a symbol or None."""
     with (
         patch("depot_risk_assessment.depot.get_infos_for", side_effect=_fake_infos),
-        patch("depot_risk_assessment.merge.get_infos_from_yahoo", return_value=pd.DataFrame()),
+        patch("depot_risk_assessment.isin_cache.search_symbol", side_effect=search),
+        patch("depot_risk_assessment.isin_cache.get_ticker_info", return_value={}),
     ):
         return run_pipeline(
             TICKER_CONFIG,
@@ -142,6 +148,19 @@ class TestRunPipeline:
         with pytest.raises(FileNotFoundError, match="depot-risk download"):
             _run(workspace)
 
+    @pytest.mark.parametrize("content", [None, "<html></html>"], ids=["missing", "invalid"])
+    def test_composition_files_are_checked_before_the_prices(self, workspace, content):
+        path = workspace["downloads"] / "ISH001.csv"
+        path.unlink()
+        if content:
+            path.write_text(content)
+        with (
+            patch("depot_risk_assessment.depot.get_infos_for") as prices,
+            pytest.raises((DepotRiskError, FileNotFoundError), match=r"ISH001\.csv"),
+        ):
+            run_pipeline(TICKER_CONFIG, depot_path=workspace["depot"], downloads_dir=workspace["downloads"])
+        prices.assert_not_called()
+
     def test_missing_price_fails_loudly(self, workspace):
         with (
             patch.dict(PRICES, {"SAP.DE": {"Price": float("nan"), "Sektor": None, "Standort": None}}),
@@ -182,9 +201,70 @@ class TestRunPipeline:
         ]
         assert result["Wert"].dtype == float
 
+    @pytest.mark.parametrize(
+        ("row", "expected"),
+        [
+            ("GOLD;GOLD.DE;Physical Gold ETC;etc;1", ("GOLD", "PHYSICAL GOLD ETC", 80.0, "etc")),
+            ("ETH;ETH-EUR;Ethereum;krypto;0,01", ("ETH-EUR", "ETHEREUM", 500.0, "krypto")),
+            ("UNCONF;UNCONF.DE;Unconfigured;etf;2", ("UNCONF", "UNCONFIGURED", 20.0, UNRESOLVED_ETF_TYPE)),
+        ],
+        ids=["etc", "coin", "unconfigured etf"],
+    )
+    def test_no_position_has_a_country(self, workspace, row, expected):
+        workspace["depot"].write_text(f"wkn;ticker;info;type;01.07.2026\n{row}\n")
+        _run(workspace)
+        ticker, name, value, kind = expected
+        assert read_merged(workspace["output"]).values.tolist() == [[ticker, name, UNKNOWN, UNKNOWN, value, kind]]
+
     def test_only_an_etf(self, workspace):
         workspace["depot"].write_text("wkn;ticker;info;type;01.07.2026\nXTR001;XTR.DE;Fund;etf;1\n")
         assert _run(workspace)["Type"].tolist() == ["ETF", "ETF"]
+
+
+def _search_failing_for(names: dict[str, Exception]):
+    """A Yahoo search without results that raises for some ISINs."""
+
+    def search(query: str) -> None:
+        if query in names:
+            raise names[query]
+
+    return search
+
+
+class TestUnansweredLookups:
+    """XTR001 has two holdings without a ticker: Apple (600 EUR) is looked up first, then Microsoft (400 EUR)."""
+
+    @pytest.fixture(autouse=True)
+    def no_cache(self, workspace):
+        workspace["isin_cache"].unlink()
+
+    @pytest.mark.parametrize(
+        ("failing", "number", "value"),
+        [
+            ({APPLE: RateLimitError("refused")}, 2, "€1,000.00"),
+            ({MICROSOFT: RateLimitError("refused")}, 1, "€400.00"),
+            ({APPLE: DepotRiskError("broken answer")}, 1, "€600.00"),
+        ],
+        ids=["all refused", "refused after the first", "one failed"],
+    )
+    def test_the_last_line_of_the_log_says_what_is_missing(self, workspace, caplog, failing, number, value):
+        with caplog.at_level(logging.INFO):
+            _run(workspace, search=_search_failing_for(failing))
+        last = caplog.records[-1]
+        assert last.levelname == "WARNING"
+        assert all(part in last.getMessage() for part in [f"{number} holding", value, "twice", "`depot-risk process`"])
+
+    def test_no_result_is_an_answer(self, workspace, caplog):
+        with caplog.at_level(logging.INFO):
+            _run(workspace)
+        assert not [r for r in caplog.records if "looked up on Yahoo" in r.getMessage()]
+        assert caplog.records[-1].levelname == "INFO"
+
+    def test_ctrl_c_keeps_the_answers_so_far(self, workspace):
+        with pytest.raises(KeyboardInterrupt):
+            _run(workspace, search=_search_failing_for({MICROSOFT: KeyboardInterrupt()}))
+        assert pd.read_csv(workspace["isin_cache"])["ISIN"].tolist() == [APPLE]
+        assert not workspace["output"].exists()
 
 
 class TestCompanyNames:
@@ -468,10 +548,28 @@ class TestCli:
         assert "A2JSDC.json missing" in out
         assert "Next step: depot-risk download" in out
 
+    def test_ctrl_c_exits_with_130_and_one_line(self, tmp_path, capsys):
+        with (
+            patch("depot_risk_assessment.main.run_pipeline", side_effect=KeyboardInterrupt),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            cli_main(["process"])
+        assert exit_info.value.code == 130
+        err = capsys.readouterr().err
+        assert err.count("\n") == 1 and "Interrupted" in err
+
     def test_missing_depot_exits_with_error(self, tmp_path):
         with pytest.raises(SystemExit) as exit_info:
             cli_main(["process", "--depot", str(tmp_path / "missing.csv")])
         assert exit_info.value.code == 1
+
+
+def test_the_example_depot_needs_no_chrome():
+    """The quickstart uses it: every ETF is looked through, and none is from Invesco."""
+    depot = read_depot(pathlib.Path(__file__).parent.parent / "data" / "depot.example.csv")
+    configured, unconfigured = split_etfs(held_positions(depot, resolve_eval_date(depot)), ticker_config)
+    assert unconfigured == []
+    assert configured and "invesco" not in {source.provider for source in configured.values()}
 
 
 def test_dashboard_renders_pipeline_output(workspace, monkeypatch):

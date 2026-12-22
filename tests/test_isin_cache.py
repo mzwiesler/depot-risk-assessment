@@ -92,6 +92,20 @@ def test_rate_limit_stops_and_keeps_what_was_found(caplog):
     assert "rate limiting" in caplog.text
 
 
+def test_the_number_of_lookups_is_logged_before_the_first_one(caplog):
+    logged = []
+    with caplog.at_level(logging.INFO):
+        _lookup(
+            _holdings((APPLE, "A"), (MICROSOFT, "M"), (NVIDIA, "N"), (None, "Cash")),
+            lambda query: logged.append(caplog.text) or "SYM",
+            cache=pd.DataFrame({"ISIN": [APPLE]}),
+        )
+        assert "2 ISINs" in logged[0] and "minutes" in logged[0]
+        caplog.clear()
+        _lookup(_holdings((APPLE, "A")), lambda query: "SYM", cache=pd.DataFrame({"ISIN": [APPLE]}))
+    assert caplog.text == ""
+
+
 def test_loading_the_cache_drops_rows_without_a_real_isin(tmp_path):
     path = tmp_path / "cache.csv"
     path.write_text(f"ISIN,Symbol,Sektor,Standort,Name\nCASH,CASH,,,Pathward Financial\n{APPLE.lower()},AAPL,,,Apple\n")
@@ -129,10 +143,10 @@ def test_holdings_without_symbol_fall_back_to_their_name(tmp_path: pathlib.Path,
         patch("depot_risk_assessment.isin_cache.search_symbol", side_effect=symbols.get) as search,
         patch("depot_risk_assessment.isin_cache.get_ticker_info", return_value={}),
     ):
-        merged, cache = merge_all_etfs(_etfs(), load_isin_cache(path))
+        merged, cache, _ = merge_all_etfs(_etfs(), load_isin_cache(path))
         save_isin_cache(cache, path)
         search.reset_mock()
-        again, _ = merge_all_etfs(_etfs(), load_isin_cache(path))
+        again, *_ = merge_all_etfs(_etfs(), load_isin_cache(path))
         search.assert_not_called()
 
     for result in [merged, again]:
