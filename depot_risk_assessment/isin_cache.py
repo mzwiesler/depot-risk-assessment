@@ -27,7 +27,7 @@ def get_infos_from_yahoo(df: pd.DataFrame, ex_info: pd.DataFrame) -> pd.DataFram
     """Look up the holdings of df that are not in the cache ex_info yet and return the new cache rows."""
     known = set(ex_info["ISIN"])
     new_data = []
-    for isin, name in zip(df["ISIN"], df["Name"]):
+    for isin, name in zip(df["ISIN"], df["Name"], strict=True):
         if pd.isna(isin) or not _ISIN.fullmatch(isin) or isin in known:
             continue  # cash and currency rows have no real ISIN
         try:

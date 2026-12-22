@@ -4,7 +4,7 @@ import logging
 import os
 import pathlib
 import tempfile
-from typing import Callable
+from collections.abc import Callable
 
 import requests
 

@@ -90,7 +90,7 @@ class TestRunPipeline:
     def test_writes_output_csv(self, workspace):
         _run(workspace)
         written = pd.read_csv(workspace["output"])
-        assert set(["Emittententicker", "Name", "Sektor", "Standort", "Wert", "Type"]) <= set(written.columns)
+        assert {"Emittententicker", "Name", "Sektor", "Standort", "Wert", "Type"} <= set(written.columns)
 
     def test_every_row_has_a_type(self, workspace):
         result = _run(workspace)
@@ -137,7 +137,7 @@ class TestRunPipeline:
     def test_missing_price_fails_loudly(self, workspace):
         with (
             patch.dict(PRICES, {"SAP.DE": {"Price": float("nan"), "Sektor": None, "Standort": None}}),
-            pytest.raises(PipelineValidationError, match="SAP.DE"),
+            pytest.raises(PipelineValidationError, match=r"SAP\.DE"),
         ):
             _run(workspace)
 
@@ -149,7 +149,7 @@ class TestDepotHelpers:
 
     def test_unknown_eval_date_lists_available(self, workspace):
         depot = read_depot(workspace["depot"])
-        with pytest.raises(PipelineValidationError, match="01.07.2026"):
+        with pytest.raises(PipelineValidationError, match=r"01\.07\.2026"):
             resolve_eval_date(depot, "31.12.2030")
 
     def test_split_etfs(self, workspace):

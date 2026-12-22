@@ -61,9 +61,11 @@ def test_search_symbol_does_not_take_a_broken_answer_for_no_result():
     ],
 )
 def test_rate_limit_is_reported_as_such(patched, call):
-    with patch(f"depot_risk_assessment.finance_data.{patched}", side_effect=YFRateLimitError()):
-        with pytest.raises(RateLimitError, match="rate limiting.*[Rr]etry later"):
-            call()
+    with (
+        patch(f"depot_risk_assessment.finance_data.{patched}", side_effect=YFRateLimitError()),
+        pytest.raises(RateLimitError, match=r"rate limiting.*[Rr]etry later"),
+    ):
+        call()
 
 
 def test_rate_limit_on_the_exchange_rate_is_reported_as_such():

@@ -1,8 +1,9 @@
-import zipfile
-import pandas as pd
-from pathlib import Path
-from openpyxl import load_workbook
 import logging
+import zipfile
+from pathlib import Path
+
+import pandas as pd
+from openpyxl import load_workbook
 
 logger = logging.getLogger(__name__)
 
@@ -24,12 +25,11 @@ def read_xlsx_file_without_styles(file_path: str) -> pd.DataFrame:
 
     dst = src.with_name("nostyles.xlsx")
 
-    with zipfile.ZipFile(src, "r") as zin:
-        with zipfile.ZipFile(dst, "w") as zout:
-            for item in zin.infolist():
-                # skip the stylesheet
-                if item.filename != "xl/styles.xml":
-                    zout.writestr(item, zin.read(item.filename))
+    with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
+        for item in zin.infolist():
+            # skip the stylesheet
+            if item.filename != "xl/styles.xml":
+                zout.writestr(item, zin.read(item.filename))
 
     try:
         wb = load_workbook(

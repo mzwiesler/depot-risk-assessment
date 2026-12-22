@@ -48,14 +48,14 @@ def read_depot(path: str | pathlib.Path) -> pd.DataFrame:
             sep=";",
             index_col=False,  # otherwise a trailing ";" on every row shifts all columns by one
             # str: a label column that is empty in the whole file must not become a float column
-            dtype={col: str for col in [*REQUIRED_COLUMNS, "Sektor", "Standort"]},
+            dtype=dict.fromkeys([*REQUIRED_COLUMNS, "Sektor", "Standort"], str),
         )
         # Quantities are read as raw text, so that pandas does not turn entries like "n/a" into "not held".
         raw = pd.read_csv(
             io.StringIO(text),
             sep=";",
             index_col=False,
-            dtype={col: str for col in quantity_columns},
+            dtype=dict.fromkeys(quantity_columns, str),
             keep_default_na=False,
             na_values=[""],  # an unnamed column after a trailing ";" must count as empty
         )
@@ -156,13 +156,18 @@ def held_positions(depot: pd.DataFrame, eval_date: str) -> pd.DataFrame:
     """Keep only the rows that have a positive quantity on eval_date."""
     decimal_dot = _uses_decimal_dot(depot)
     quantity = pd.Series(
-        [_parse_quantity(raw, wkn, eval_date, decimal_dot) for wkn, raw in zip(depot["wkn"], depot[eval_date])],
+        [
+            _parse_quantity(raw, wkn, eval_date, decimal_dot)
+            for wkn, raw in zip(depot["wkn"], depot[eval_date], strict=True)
+        ],
         index=depot.index,
         dtype=float,
     )
     if decimal_dot:
         read_as_decimal = [
-            wkn for wkn, raw in zip(depot["wkn"], depot[eval_date]) if _AMBIGUOUS.fullmatch(str(raw).strip())
+            wkn
+            for wkn, raw in zip(depot["wkn"], depot[eval_date], strict=True)
+            if _AMBIGUOUS.fullmatch(str(raw).strip())
         ]
         if read_as_decimal:
             logger.info(

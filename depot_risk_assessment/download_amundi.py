@@ -1,12 +1,12 @@
 import logging
-
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
 import time
 from pathlib import Path
+
+from selenium import webdriver
+from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
 
 logger = logging.getLogger(__name__)
 
@@ -123,5 +123,5 @@ if __name__ == "__main__":
     success["tecdax"] = download_amundi_report(url_tecdax, download_directory)
     url_msci_eur = "https://www.amundietf.de/de/professionell/products/equity/amundi-msci-europe-sri-climate-paris-aligned-ucits-etf-dr-c/lu1861137484#at_medium=Sponsored%20links&at_campaign=Climate_DE&at_platform=google"
     success["msci_eur"] = download_amundi_report(url_msci_eur, download_directory)
-    for key, success in success.items():
-        logger.info(f"Download for {key} successful: {success}")
+    for key, succeeded in success.items():
+        logger.info(f"Download for {key} successful: {succeeded}")

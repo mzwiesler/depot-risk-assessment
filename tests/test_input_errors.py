@@ -100,7 +100,7 @@ def test_depot_encodings(tmp_path, encoding):
 def test_unreadable_depot_names_the_path(tmp_path, content):
     path = tmp_path / "depot.csv"
     path.write_bytes(content)
-    with pytest.raises(PipelineValidationError, match="depot.csv"):
+    with pytest.raises(PipelineValidationError, match=r"depot\.csv"):
         read_depot(path)
 
 
@@ -164,7 +164,7 @@ def test_missing_exchange_rate_names_the_currency():
             return_value={"regularMarketPrice": 1.0, "currency": "XYZ"},
         ),
         patch("depot_risk_assessment.finance_data.yf.Ticker") as ticker,
-        pytest.raises(DepotRiskError, match="exchange rate.*XYZ"),
+        pytest.raises(DepotRiskError, match=r"exchange rate.*XYZ"),
     ):
         ticker.return_value.get_info.return_value = {}
         get_info_for("A.DE")
@@ -181,7 +181,7 @@ def test_nothing_held_fails_before_any_lookup(tmp_path):
     output = tmp_path / "out.csv"
     with (
         patch("depot_risk_assessment.depot.get_infos_for") as lookup,
-        pytest.raises(PipelineValidationError, match="01.01.2026"),
+        pytest.raises(PipelineValidationError, match=r"01\.01\.2026"),
     ):
         run_pipeline({}, depot_path=depot, output_path=output, isin_cache_path=tmp_path / "isin.csv")
     lookup.assert_not_called()

@@ -1,9 +1,9 @@
 import logging
+import time
+from pathlib import Path
 
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
-from pathlib import Path
-import time
 
 logger = logging.getLogger(__name__)
 

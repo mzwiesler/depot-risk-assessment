@@ -71,7 +71,7 @@ type_pie_chart = px.pie(
     hover_data={"Wert": ":.2f"},
 )
 type_pie_chart.update_traces(hovertemplate="%{label}: %{value:.2f} (%{percent:.2%})")
-type_pie_chart.update_layout(hoverlabel=dict(font_size=20))
+type_pie_chart.update_layout(hoverlabel={"font_size": 20})
 st.plotly_chart(type_pie_chart)
 
 col1, col2 = st.columns(2)
@@ -94,7 +94,7 @@ bar_chart = px.bar(
     y=display_mode,
     title=f"Top {num_top_names} Names by {display_mode}",
 )
-bar_chart.update_layout(hoverlabel=dict(font_size=16))
+bar_chart.update_layout(hoverlabel={"font_size": 16})
 st.plotly_chart(bar_chart)
 
 col1, col2 = st.columns(2)
@@ -108,7 +108,7 @@ with col1:
         hover_data={"Wert": ":.2f"},
     )
     sector_pie_chart.update_traces(hovertemplate="%{label}: %{value:.2f} (%{percent:.2%})")
-    sector_pie_chart.update_layout(hoverlabel=dict(font_size=16))
+    sector_pie_chart.update_layout(hoverlabel={"font_size": 16})
     st.plotly_chart(sector_pie_chart)
 
 with col2:
@@ -120,5 +120,5 @@ with col2:
         hover_data={"Wert": ":.2f"},
     )
     standort_pie_chart.update_traces(hovertemplate="%{label}: %{value:.2f} (%{percent:.2%})")
-    standort_pie_chart.update_layout(hoverlabel=dict(font_size=16))
+    standort_pie_chart.update_layout(hoverlabel={"font_size": 16})
     st.plotly_chart(standort_pie_chart)
