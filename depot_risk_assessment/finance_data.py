@@ -28,7 +28,8 @@ class RateLimitError(DepotRiskError):
 
 
 def _http_status(error: Exception) -> int | None:
-    return getattr(getattr(error, "response", None), "status_code", None)
+    # curl_cffi reports a failed connection with an empty response that has the status 0
+    return getattr(getattr(error, "response", None), "status_code", None) or None
 
 
 @contextlib.contextmanager
@@ -118,6 +119,8 @@ def get_info_for(ticker: str) -> dict[str, str | float | None]:
         raise  # not a problem with the ticker
     except Exception as e:
         status = _http_status(e)
+        if status is None and isinstance(e, OSError):  # what all network errors are derived from
+            raise DepotRiskError(f"Cannot reach Yahoo Finance. Please check your network connection. ({e})") from e
         if status not in (None, 404):  # 404: Yahoo does not know the ticker
             raise DepotRiskError(f"Yahoo Finance failed for {ticker} (HTTP {status}). Please retry later.") from e
         logger.error(f"Failed to get price for {ticker}: {e}")

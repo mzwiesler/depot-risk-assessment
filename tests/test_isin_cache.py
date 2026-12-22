@@ -7,11 +7,11 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
-from depot_risk_assessment.etf_handling import ETFConfig, ETFHandler, TickerConfig
 from depot_risk_assessment.finance_data import RateLimitError
-from depot_risk_assessment.isin_cache import get_infos_from_yahoo
+from depot_risk_assessment.isin_cache import get_infos_from_yahoo, normalize_isin
 from depot_risk_assessment.main import ISIN_CACHE_COLUMNS, load_isin_cache, save_isin_cache
 from depot_risk_assessment.merge import merge_all_etfs
+from depot_risk_assessment.schemas import HOLDING_COLUMNS
 
 APPLE = "US0378331005"
 MICROSOFT = "US5949181045"
@@ -106,26 +106,18 @@ def test_loading_the_cache_drops_duplicate_and_missing_isins(tmp_path):
     assert cache["Symbol"].tolist() == ["AAPL"]
 
 
-def _handler() -> ETFHandler:
-    def etf(editor: str, keys: dict, labels: list) -> ETFConfig:
-        composition = pd.DataFrame(
-            {**keys, "Sektor": labels, "Standort": labels, "Gewichtung": [60.0, 40.0], "Wert": [600.0, 400.0]}
-        )
-        return ETFConfig(TickerConfig(wkn="DUMMY", editor=editor, url=None, file_name="dummy"), composition, 1000.0)
-
-    amundi = {"ISIN": [APPLE, MICROSOFT], "Name": ["Apple Inc", "Microsoft Corp"]}
-    ishares = {"Emittententicker": ["NVDA", "TSM"], "Name": ["Nvidia Corp", "Taiwan Semiconductor"]}
-    return ETFHandler(etfs=[etf("amundi", amundi, [None, None]), etf("iShares", ishares, ["IT", "IT"])])
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(f" {APPLE.lower()}\n", APPLE), ("Cash", "Cash"), (" us03783310 ", " us03783310 "), (None, None)],
+)
+def test_only_real_isins_are_normalized(raw, expected):
+    assert normalize_isin(raw) == expected
 
 
-def test_a_differently_spelled_isin_gets_the_cached_yahoo_data():
-    cache = pd.DataFrame({"ISIN": [APPLE], "Symbol": ["AAPL"], "Sektor": [None], "Standort": [None], "Name": ["Apple"]})
-    handler = _handler()
-    handler.etfs[0].zusammensetzung["ISIN"] = [f" {APPLE.lower()}", MICROSOFT]
-    with patch("depot_risk_assessment.isin_cache.search_symbol", return_value=None) as search:
-        merged, _ = merge_all_etfs(handler, cache)
-    assert APPLE not in [c.args[0] for c in search.call_args_list]
-    assert merged.loc[merged["Emittententicker"] == "AAPL", "Wert"].tolist() == [600.0]
+def _etfs() -> list[pd.DataFrame]:
+    by_isin = [(APPLE, None, "Apple Inc", None, None, 600.0), (MICROSOFT, None, "Microsoft Corp", None, None, 400.0)]
+    by_ticker = [(None, "NVDA", "Nvidia Corp", "IT", "USA", 600.0), (None, "TSM", "TSMC", "IT", "Taiwan", 400.0)]
+    return [pd.DataFrame(rows, columns=HOLDING_COLUMNS) for rows in [by_isin, by_ticker]]
 
 
 @pytest.mark.parametrize("symbols", [{}, {APPLE: "AAPL"}], ids=["no symbol at all", "one symbol"])
@@ -137,10 +129,10 @@ def test_holdings_without_symbol_fall_back_to_their_name(tmp_path: pathlib.Path,
         patch("depot_risk_assessment.isin_cache.search_symbol", side_effect=symbols.get) as search,
         patch("depot_risk_assessment.isin_cache.get_ticker_info", return_value={}),
     ):
-        merged, cache = merge_all_etfs(_handler(), load_isin_cache(path))
+        merged, cache = merge_all_etfs(_etfs(), load_isin_cache(path))
         save_isin_cache(cache, path)
         search.reset_mock()
-        again, _ = merge_all_etfs(_handler(), load_isin_cache(path))
+        again, _ = merge_all_etfs(_etfs(), load_isin_cache(path))
         search.assert_not_called()
 
     for result in [merged, again]:

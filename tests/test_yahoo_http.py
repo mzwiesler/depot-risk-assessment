@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
+from curl_cffi.requests.exceptions import ConnectionError
 from curl_cffi.requests.models import Response
 from yfinance.data import YfData
 
@@ -110,6 +111,18 @@ def test_server_error_on_the_price_is_not_blamed_on_the_ticker(yahoo):
     assert not isinstance(error.value, RateLimitError)
 
 
+# yfinance reports a failed connection with an empty response (status 0) or with none at all
+@pytest.mark.parametrize("response", [None, _response("", 0, "")])
+def test_no_connection_is_not_blamed_on_the_ticker(yahoo, monkeypatch, response):
+    def get(self: FakeSession, url: str, **kwargs: object) -> Response:
+        raise ConnectionError("Could not resolve host", response=response)
+
+    yahoo()
+    monkeypatch.setattr(FakeSession, "get", get)
+    with pytest.raises(DepotRiskError, match=r"Cannot reach Yahoo Finance.*connection"):
+        get_info_for("AAPL")
+
+
 def test_unknown_ticker_is_reported_as_missing_price(yahoo, tmp_path: pathlib.Path):
     yahoo(status=404)
     depot = pd.DataFrame({"ticker": ["NOPE.DE"], "01.01.2026": [1.0]})
@@ -127,4 +140,4 @@ def test_isin_is_stripped_and_upper_cased_before_the_lookup():
     assert result["ISIN"].tolist() == [APPLE]
     assert search.call_args_list[0].args == (APPLE,)
     debug.assert_called_once()
-    assert "CASH" in debug.call_args.args[0]
+    assert "cash" in debug.call_args.args[0]

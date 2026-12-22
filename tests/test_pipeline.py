@@ -9,7 +9,8 @@ from yfinance.exceptions import YFRateLimitError
 
 from depot_risk_assessment.cli import main as cli_main
 from depot_risk_assessment.depot import held_positions, read_depot, resolve_eval_date, split_etfs
-from depot_risk_assessment.main import run_pipeline
+from depot_risk_assessment.main import run_pipeline, single_positions
+from depot_risk_assessment.schemas import OUTPUT_COLUMNS
 from depot_risk_assessment.settings import UNRESOLVED_ETF_TYPE
 from depot_risk_assessment.validation import PipelineValidationError
 
@@ -140,6 +141,129 @@ class TestRunPipeline:
             pytest.raises(PipelineValidationError, match=r"SAP\.DE"),
         ):
             _run(workspace)
+
+    def test_total_is_kept_to_the_cent_for_uneven_weights(self, workspace):
+        rows = "".join(f"HOLDING {i},{1 + i % 7},\n" for i in range(588))
+        (workspace["downloads"] / "xtrackers_fund.csv").write_text("skip\n" * 3 + "Name,Weighting,ISIN\n" + rows)
+        assert _run(workspace)["Wert"].sum() == pytest.approx(3500.0, abs=1e-6)
+
+    @pytest.mark.parametrize("sector", ["Technology", "Industrials"])
+    def test_direct_stock_and_the_same_stock_in_an_etf_have_one_name(self, workspace, sector):
+        """Yahoo and the fund may disagree on the sector, and spell the ticker differently."""
+        (workspace["downloads"] / "ishares_fund.csv").write_text(
+            "skip1\nskip2\n"
+            "Emittententicker,Name,Gewichtung (%),Sektor,Standort,Marktwährung\n"
+            'SAP.,SAP SE (XETRA),"70,0",IT,Deutschland,EUR\nSAP,SAP PLC,"30,0",IT,Irland,EUR\n'
+        )
+        with patch.dict(PRICES, {"SAP.DE": {"Price": 150.0, "Sektor": sector, "Standort": "Germany"}}):
+            result = _run(workspace)
+        assert result.loc[result["Name"] == "SAP SE (XETRA)", "Type"].tolist() == ["ETF", "aktie"]
+        assert (result["Name"] == "SAP PLC").sum() == 1
+
+    def test_only_direct_positions(self, workspace):
+        workspace["depot"].write_text("wkn;ticker;info;type;01.07.2026\n716460;SAP.DE;SAP SE;aktie;2\n")
+        result = _run(workspace)
+        assert result.to_dict("records") == [
+            {
+                "Emittententicker": "SAP",
+                "Name": "SAP SE",
+                "Sektor": "IT",
+                "Standort": "Deutschland",
+                "Wert": 300.0,
+                "Type": "aktie",
+            }
+        ]
+        assert result["Wert"].dtype == float
+
+    def test_only_an_etf(self, workspace):
+        workspace["depot"].write_text("wkn;ticker;info;type;01.07.2026\nXTR001;XTR.DE;Fund;etf;1\n")
+        assert _run(workspace)["Type"].tolist() == ["ETF", "ETF"]
+
+
+USA = "Vereinigte Staaten"
+
+
+class TestCompanyNames:
+    """The dashboard adds up by name: one name per company, and different names for different companies."""
+
+    def _names(self, workspace, etf_rows: list[tuple], direct: dict[str, tuple]) -> dict[str, float]:
+        """Value per name for an iShares fund (1000 EUR) and direct stocks {ticker: (info, value, sector, country)}."""
+        rows = "".join(f'{t},{n},"{w}",{s},{c},USD\n' for t, n, s, c, w in etf_rows)
+        (workspace["downloads"] / "ishares_fund.csv").write_text(
+            "skip1\nskip2\nEmittententicker,Name,Gewichtung (%),Sektor,Standort,Marktwährung\n" + rows
+        )
+        stocks = "".join(f"W{i};{ticker};{info[0]};aktie;1\n" for i, (ticker, info) in enumerate(direct.items()))
+        workspace["depot"].write_text("wkn;ticker;info;type;01.07.2026\nISH001;ISH.DE;iShares Fund;etf;20\n" + stocks)
+        prices = {t: dict(zip(["Price", "Sektor", "Standort"], info[1:], strict=True)) for t, info in direct.items()}
+        with patch.dict(PRICES, prices):
+            result = _run(workspace)
+        assert result["Wert"].sum() == pytest.approx(1000 + sum(info[1] for info in direct.values()))
+        return result.groupby("Name")["Wert"].sum().round(6).to_dict()
+
+    def test_a_xetra_symbol_that_is_the_ticker_of_another_company(self, workspace):
+        """BAC.DE is Verizon and GIS.DE is Gilead, but BAC is Bank of America and GIS is General Mills."""
+        names = self._names(
+            workspace,
+            [
+                ("BAC", "BANK OF AMERICA CORP", "Finanzwesen", USA, "25,0"),
+                ("GIS", "GENERAL MILLS INC", "Nichtzyklische Konsumgüter", USA, "75,0"),
+            ],
+            {
+                "BAC.DE": ("Verizon Communications", 4000.0, "Communication Services", "United States"),
+                "GIS.DE": ("Gilead Sciences", 4500.0, "Healthcare", "United States"),
+            },
+        )
+        assert names == {
+            "BANK OF AMERICA CORP": 250.0,
+            "GENERAL MILLS INC": 750.0,
+            "VERIZON COMMUNICATIONS": 4000.0,
+            "GILEAD SCIENCES": 4500.0,
+        }
+
+    def test_companies_with_the_same_name_get_their_country(self, workspace):
+        names = self._names(
+            workspace,
+            [("EQT", "EQT", "Finanzwesen", "Schweden", "60,0"), ("EQT", "EQT", "Energie", USA, "40,0")],
+            {"EQT.ST": ("EQT AB", 500.0, "Financial Services", "Sweden")},
+        )
+        assert names == {"EQT (Schweden)": 1100.0, "EQT (Vereinigte Staaten)": 400.0}
+
+    def test_a_direct_stock_named_like_another_company_gets_its_country(self, workspace):
+        names = self._names(
+            workspace,
+            [("EQT", "EQT", "Energie", USA, "100,0")],
+            {"EQT.ST": ("Eqt", 500.0, "Financial Services", "Sweden")},
+        )
+        assert names == {"EQT (Vereinigte Staaten)": 1000.0, "EQT (Schweden)": 500.0}
+
+    def test_one_company_with_two_tickers_shares_the_name(self, workspace):
+        names = self._names(
+            workspace,
+            [("AAPL", "Apple Inc", "IT", USA, "100,0")],
+            {"APC.DE": ("Apple Inc", 500.0, "Technology", "United States")},
+        )
+        assert names == {"Apple Inc": 1500.0}
+
+
+def test_single_positions():
+    depot = pd.DataFrame(
+        {
+            "wkn": ["A", "B", "C", "D"],
+            "type": ["krypto", "etf", "aktie", "etf"],
+            "info": ["Bitcoin", "Looked Through", "Apple Inc", "Unresolved Fund"],
+            "ticker": ["BTC-USD", "LOOK.DE", "AAPL.DE", "FUND.DE"],
+            "Wert": [1.0, 2.0, 3.0, 4.0],
+            "Standort": [None, None, "United States", None],
+            "Sektor": [None, None, "Informationstechnologie", None],
+        }
+    )
+    result = single_positions(depot, ["D"])
+    assert list(result.columns) == OUTPUT_COLUMNS
+    assert result.astype(object).where(result.notna(), None).values.tolist() == [
+        ["BTC-USD", "BITCOIN", None, None, 1.0, "krypto"],
+        ["AAPL", "APPLE INC", "IT", "Vereinigte Staaten", 3.0, "aktie"],
+        ["FUND", "UNRESOLVED FUND", None, None, 4.0, UNRESOLVED_ETF_TYPE],
+    ]
 
 
 class TestDepotHelpers:

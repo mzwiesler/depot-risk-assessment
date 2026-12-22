@@ -47,14 +47,16 @@ wkn;ticker;info;type;01.01.2026;01.07.2026
 716460;SAP.DE;SAP SE;aktie;5;5
 ```
 
-- `ticker` is the Yahoo Finance symbol (used for the live price, converted to EUR).
+- `ticker` is the Yahoo Finance symbol (used for the live price, converted to EUR). For foreign stocks prefer the symbol
+  of the home exchange (`VZ` instead of `BAC.DE` for Verizon), so that they match the holdings of the ETFs.
 - `type` is `etf`, `aktie`, `krypto`, `etc`, … Only `etf` rows are looked through; everything else is one position.
 - Each `DD.MM.YYYY` column holds the quantity on that date. The latest column with values is evaluated unless you
   pass `--eval-date`. Empty or zero quantity means the position is not held on that date.
   Quantities may be written as `12`, `0.5`, `0,5` or `1.234,5`; any other text is an error.
   So are negative numbers. `1.234` is ambiguous and rejected (write `1234` or `1,234`), unless the file
   shows that the dot is its decimal separator: another quantity like `12.34` or `0.5`, and no comma in any quantity.
-- Optional `Sektor` / `Standort` columns override what Yahoo reports.
+- Optional `Sektor` / `Standort` columns override what Yahoo reports. German and English names both work; they are
+  mapped to one name by `depot_risk_assessment/mappings.toml`.
 
 ## Adding an ETF
 

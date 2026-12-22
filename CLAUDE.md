@@ -40,14 +40,17 @@ collected and raised as one `DownloadError`; the previous file of a failed ETF i
 1. `depot.py`: read `depot.csv`, resolve the eval date (latest `DD.MM.YYYY` column with values unless given), keep
    rows with quantity > 0, split held ETFs into configured (in `ticker_config`) and unconfigured.
 2. `finance_data.py`: Yahoo price (converted to EUR), sector, country per ticker; missing prices fail loudly.
-3. `ETFHandler.from_dict` reads each configured ETF's composition via its provider (`providers/`) and scales weights
-   to the position's EUR value.
-4. `merge.merge_all_etfs`: ISIN-keyed providers are merged and enriched from Yahoo (cached in
-   `isin_information.csv`), then outer-merged with ticker-keyed iShares data. `Type = "ETF"`.
-5. Non-ETF rows (aktie, krypto, etc, …) and unconfigured ETFs (`Type = "ETF (nicht aufgelöst)"`) become single
-   positions via `prepare_single_type`. Value balance is validated after every merge.
+3. `etf_handling.load_etf_holdings` reads each configured ETF's composition via its provider (`providers/`) and
+   returns one frame per ETF with the columns `schemas.HOLDING_COLUMNS`, scaled to the position's EUR value.
+4. `merge.merge_all_etfs` concatenates them and sums up rows of the same company: first by ISIN, then by ticker, then
+   by name (`companies.py`). After the ISIN step it looks up holdings that still have no ticker on Yahoo (cached in
+   `isin_information.csv`). Each label is the first known one, starting at the largest position. `Type = "ETF"`.
+5. `main.single_positions`: non-ETF rows (aktie, krypto, etc, …) and unconfigured ETFs
+   (`Type = "ETF (nicht aufgelöst)"`) stay one position each. `companies.display_names` then gives every company one
+   `Name`, because the dashboard adds up by name.
 
-Output columns: `Emittententicker`, `Name`, `Sektor`, `Standort`, `Wert`, `Type`.
+Output columns: `schemas.OUTPUT_COLUMNS`. Values are never rounded, that is up to the display; the sum is checked per
+ETF, after the merge and at the end (`validation.validate_value_balance`).
 
 ### Supporting modules
 
@@ -58,20 +61,32 @@ Output columns: `Emittententicker`, `Name`, `Sektor`, `Standort`, `Wert`, `Type`
 - **`finance_data.py`** + **`isin_cache.py`**: all Yahoo access (yfinance). Rate limiting and refusals (401/429) raise
   `RateLimitError`; yfinance's `hide_exceptions` is off so that HTTP errors never look like an empty answer.
   An ISIN without a Yahoo match is cached with an empty `Symbol`, so it is not searched again.
-- **`mapping.py`** + **`mappings.toml`** (in the package): country/sector normalization. Unmapped values are logged.
+- **`companies.py`**: the only place that decides whether two rows are the same company, for the merge and for the final
+  names. Candidates have the same normalized ticker and country, or the same name. They are different companies if both
+  sectors are known and differ, and also the first words of their names (same ticker) or both known countries (same
+  name). A row with unknown labels is added only if there is one company to choose from. Different companies with the
+  same name get their country: `EQT (Schweden)`.
+  Known gap: a direct stock under a foreign listing whose symbol is the ticker of another company in the same country
+  takes over that company's name if both are in the same sector, e.g. `BCO.DE` (Boeing) and `BCO` (Brink's), or if one
+  sector is unknown.
+- **`labels.py`** + **`mappings.toml`** (in the package): one canonical German name per sector and country, with the
+  names that providers and Yahoo use as aliases. Unknown names are kept and logged; add them to `mappings.toml`.
 - **`providers/`**: one class per provider with `read()` + `normalize()`, self-registered in `_base._REGISTRY`.
-- **`validation.py`**: `PipelineValidationError` checks that values balance across merges.
+- **`validation.py`**: `PipelineValidationError` and the checks for required columns and for the value balance.
 
 pandas is 3.x: an all-empty CSV column is read as float unless `dtype=str` is given, and writing strings into it
-fails. Tests turn warnings raised by this package into errors (`tests/conftest.py`).
+fails. Tests turn warnings raised by this package into errors (`pyproject.toml`).
 
 ### Adding a new ETF provider
 
 1. Add a downloader module (`download_<provider>.py`) and register it in `editor_download_functions`
    (`download_main.py`).
-2. Add `providers/<provider>.py` with `read()`/`normalize()` ending in `_finalize()`, and import it in
-   `providers/__init__.py`.
-3. Add a fixture-based test in `tests/test_providers.py`.
+2. Add `providers/<provider>.py` and import it in `providers/__init__.py`. `read()` loads the file; `normalize()`
+   renames its columns to `Name`, `Gewichtung`, `ISIN` and/or `Emittententicker`, and `Sektor`/`Standort` if the file
+   has them, and ends in `to_holdings()`, which does the rest (canonical labels, missing markers, scaling).
+   Nothing else depends on the provider.
+3. Add a file and its expected holdings to `tests/test_providers.py`. Add unknown sector or country names to
+   `mappings.toml`.
 
 ### Data files
 

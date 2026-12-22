@@ -3,17 +3,19 @@ from typing import Protocol
 
 import pandas as pd
 
-from depot_risk_assessment.dataframe_ops import rescale
 from depot_risk_assessment.errors import DepotRiskError
+from depot_risk_assessment.isin_cache import is_isin, normalize_isin
+from depot_risk_assessment.labels import canonical_country, canonical_sector
 
 
 class ETFProvider(Protocol):
     editor_name: str
-    identifier_type: str  # "isin" or "ticker"
 
     def read(self, file_path: pathlib.Path) -> pd.DataFrame: ...
 
-    def normalize(self, df: pd.DataFrame, total_value: float, sector_mapping: dict[str, str]) -> pd.DataFrame: ...
+    def normalize(self, df: pd.DataFrame, total_value: float) -> pd.DataFrame:
+        """Turn the result of read() into HOLDING_COLUMNS, see to_holdings()."""
+        ...
 
 
 _REGISTRY: dict[str, ETFProvider] = {}
@@ -37,12 +39,37 @@ def require_columns(df: pd.DataFrame, columns: list[str], file_path: pathlib.Pat
     return df
 
 
-def _finalize(df: pd.DataFrame, total_value: float) -> pd.DataFrame:
-    df = df.copy()
-    # Not every provider file has sector/country; downstream merges expect the columns (filled later from Yahoo).
-    for col in ["Sektor", "Standort"]:
-        if col not in df.columns:
-            df[col] = None
-    df["Gewichtung"] = rescale(df["Gewichtung"])
-    df["Wert"] = round(df["Gewichtung"] * total_value / 100, 2)
-    return df
+def cut_par_value(df: pd.DataFrame) -> pd.DataFrame:
+    """Shorten names like "ACME INC USD0.001" to "ACME INC", but keep "USD CASH"."""
+    return df.assign(Name=df["Name"].str.strip().str.replace(r"\s+USD.*", "", regex=True))
+
+
+def _text(column: pd.Series) -> pd.Series:
+    """Strip a text column; empty cells and "-" are missing."""
+    text = column.convert_dtypes().astype("str").str.strip()  # convert_dtypes: 700.0 -> 700
+    return text.where(~text.isin(["", "-"]))
+
+
+def to_holdings(df: pd.DataFrame, total_value: float) -> pd.DataFrame:
+    """Return the composition of one ETF as HOLDING_COLUMNS, with the weights scaled to total_value.
+
+    df needs the columns Name, Gewichtung (on any scale) and ISIN or Emittententicker; Sektor and Standort are optional.
+    Rows without a weight are dropped.
+    """
+    if df.columns.intersection(["ISIN", "Emittententicker"]).empty:
+        raise DepotRiskError(f"The composition has neither an ISIN nor a ticker column: {list(df.columns)}")
+    df = df[df["Gewichtung"].fillna(0) != 0]
+    df = df.reindex(columns=["ISIN", "Emittententicker", "Name", "Sektor", "Standort", "Gewichtung"])
+    isin = df["ISIN"].map(normalize_isin).astype("str")
+    isin = isin.where(isin.map(is_isin).astype(bool))  # cash rows have pseudo ISINs like NONE or _CURRENCYHKD
+    ticker = _text(df["Emittententicker"])
+    return pd.DataFrame(
+        {
+            "ISIN": isin,
+            "Emittententicker": ticker,
+            "Name": _text(df["Name"]).fillna(ticker).fillna(isin).fillna("Unbekannt"),
+            "Sektor": canonical_sector(df["Sektor"]),
+            "Standort": canonical_country(df["Standort"]),
+            "Wert": df["Gewichtung"] / df["Gewichtung"].sum() * total_value,
+        }
+    )
