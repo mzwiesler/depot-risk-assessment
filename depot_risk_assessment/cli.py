@@ -9,8 +9,8 @@ import subprocess
 import sys
 
 from depot_risk_assessment import settings
-from depot_risk_assessment.errors import DepotRiskError
-from depot_risk_assessment.ticker_config import ticker_config
+from depot_risk_assessment.errors import DepotRiskError, DownloadError
+from depot_risk_assessment.ticker_config import EtfSource, ticker_config
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,7 @@ def _setup_logging(verbose: bool) -> None:
     )
 
 
-def _etfs_to_download(args: argparse.Namespace) -> dict[str, dict[str, str]]:
+def _etfs_to_download(args: argparse.Namespace) -> dict[str, EtfSource]:
     """By default only download ETFs held in the depot; fall back to all configured ETFs without a depot."""
     from depot_risk_assessment.depot import held_positions, read_depot, resolve_eval_date, split_etfs
 
@@ -42,6 +42,7 @@ def _etfs_to_download(args: argparse.Namespace) -> dict[str, dict[str, str]]:
 def cmd_check(args: argparse.Namespace) -> int:
     """Offline overview of what the pipeline will do with the current depot and downloads."""
     from depot_risk_assessment.depot import date_columns, held_positions, read_depot, resolve_eval_date, split_etfs
+    from depot_risk_assessment.etf_handling import composition_path
 
     depot = read_depot(args.depot)
     eval_date = resolve_eval_date(depot, args.eval_date)
@@ -59,13 +60,11 @@ def cmd_check(args: argparse.Namespace) -> int:
         if wkn in unconfigured:
             status = "no entry in ticker_config.py -> kept as single position (no look-through)"
         else:
-            cfg = configured[wkn]
-            path = args.downloads / f"{cfg['file_name']}.csv"
-            if path.exists():
-                status = f"{cfg['editor']:<10} composition file ready"
-            else:
-                status = f"{cfg['editor']:<10} composition file missing"
+            path = composition_path(wkn, configured[wkn], args.downloads)
+            state = "ready" if path.exists() else "missing"
+            if state == "missing":
                 missing_files.append(wkn)
+            status = f"{configured[wkn].provider:<10} composition file {path.name} {state}"
         print(f"  {wkn:<8} {row['ticker']:<10} {status}")
 
     not_held = sorted(set(ticker_config) - set(held["wkn"]))
@@ -115,8 +114,6 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     if not args.skip_download:
-        from depot_risk_assessment.download_main import DownloadError
-
         try:
             cmd_download(args)
         except DownloadError as e:
@@ -183,7 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
         func=cmd_check
     )
     sub.add_parser(
-        "download", parents=[paths, eval_date, download], help="1. download ETF composition files (Selenium/HTTP)"
+        "download", parents=[paths, eval_date, download], help="1. download ETF composition files"
     ).set_defaults(func=cmd_download)
     sub.add_parser(
         "process", parents=[paths, eval_date, process], help="2. fetch prices and build the merged depot CSV"

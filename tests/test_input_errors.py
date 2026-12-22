@@ -9,14 +9,13 @@ import pytest
 
 from depot_risk_assessment.cli import main as cli_main
 from depot_risk_assessment.depot import enrich_with_market_data, held_positions, read_depot
-from depot_risk_assessment.download_main import DownloadError, download_compositions
-from depot_risk_assessment.errors import DepotRiskError
+from depot_risk_assessment.download_main import download_compositions
+from depot_risk_assessment.errors import DepotRiskError, DownloadError
 from depot_risk_assessment.finance_data import get_info_for
 from depot_risk_assessment.main import run_pipeline, save_isin_cache
 from depot_risk_assessment.validation import PipelineValidationError
 
 HEADER = "wkn;ticker;info;type;01.01.2026\n"
-ISHARES = {"ISH001": {"editor": "iShares", "url": "https://example.invalid/holdings", "file_name": "ishares_fund"}}
 
 
 def _depot(tmp_path: pathlib.Path, content: str, encoding: str = "utf-8") -> pathlib.Path:
@@ -192,20 +191,8 @@ def test_downloads_path_that_is_a_file_fails_cleanly(tmp_path):
     target = tmp_path / "downloads"
     target.write_text("x")
     with pytest.raises(DepotRiskError, match="not a directory") as error:
-        download_compositions(ISHARES, target)
+        download_compositions({}, target)
     assert "\n" not in str(error.value)
-
-
-def test_html_page_does_not_replace_the_last_good_file(tmp_path, caplog):
-    previous = tmp_path / "ishares_fund.csv"
-    previous.write_text("old good")
-    with patch("depot_risk_assessment.download_main.requests.get") as get:
-        get.return_value.status_code = 200
-        get.return_value.content = b"<!DOCTYPE html>\n<html>\n<head></head>\n<body>\n</body>\n</html>\n"
-        with pytest.raises(DownloadError, match="ISH001"):
-            download_compositions(ISHARES, tmp_path)
-    assert previous.read_text() == "old good"
-    assert "not a valid composition file" in caplog.text
 
 
 def test_failed_download_in_run_mentions_skip_download(tmp_path, capsys):

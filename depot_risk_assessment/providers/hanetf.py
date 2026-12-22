@@ -2,19 +2,26 @@ import pathlib
 
 import pandas as pd
 
-from depot_risk_assessment.providers._base import cut_par_value, register, require_columns, to_holdings
+from depot_risk_assessment.labels import CASH_SECTOR
+from depot_risk_assessment.providers._base import cut_par_value
+from depot_risk_assessment.providers._files import read_xlsx
+from depot_risk_assessment.providers._http import fetch
+
+name = "hanetf"
+suffix = ".xlsx"
+
+_COLUMNS = {"Security Description": "Name", "ISIN": "ISIN", "Exposure Country": "Standort", "Weight": "Gewichtung"}
 
 
-class HanetfProvider:
-    editor_name = "hanetf"
-
-    def read(self, file_path: pathlib.Path) -> pd.DataFrame:
-        df = pd.read_csv(file_path, header="infer", skiprows=3)
-        return require_columns(df, ["Security Description", "Weight"], file_path)
-
-    def normalize(self, df: pd.DataFrame, total_value: float) -> pd.DataFrame:
-        columns = {"Security Description": "Name", "Weight": "Gewichtung", "Exposure Country": "Standort"}
-        return to_holdings(cut_par_value(df.rename(columns=columns)), total_value)
+def download(source_id: str, target: pathlib.Path) -> None:
+    """source_id: the name of the holdings page."""
+    # The site refuses the default name "python-requests".
+    headers = {"User-Agent": "etf-holdings-download/1.0"}
+    target.write_bytes(fetch(f"https://etp.hanetf.com/{source_id}", headers=headers))
 
 
-register(HanetfProvider())
+def read(path: pathlib.Path) -> pd.DataFrame:
+    df = read_xlsx(path, _COLUMNS, name)
+    # The file has no sectors, and it marks cash by the country.
+    sector = pd.Series(CASH_SECTOR, index=df.index).where(df["Standort"] == "Cash")
+    return df.assign(Name=cut_par_value(df["Name"]), Sektor=sector)

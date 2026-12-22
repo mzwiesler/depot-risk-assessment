@@ -1,85 +1,107 @@
 """Tests that every provider's file becomes the same holdings schema."""
 
 import pathlib
+import zipfile
+from collections.abc import Callable
 
 import pandas as pd
 import pytest
 
+from depot_risk_assessment.companies import normalize_ticker
 from depot_risk_assessment.errors import DepotRiskError
 from depot_risk_assessment.etf_handling import load_etf_holdings
 from depot_risk_assessment.providers import get_provider, to_holdings
 from depot_risk_assessment.schemas import HOLDING_COLUMNS
-from depot_risk_assessment.validation import PipelineValidationError
+from depot_risk_assessment.ticker_config import EtfSource
+from tests.compositions import (
+    HANETF_COLUMNS,
+    ISHARES_COLUMNS,
+    write_amundi,
+    write_hanetf,
+    write_invesco,
+    write_ishares,
+    write_xlsx,
+    write_xtrackers,
+)
 
 APPLE = "US0378331005"
 MICROSOFT = "US5949181045"
+USA = "Vereinigte Staaten"
+CASH = "Barmittel & Derivate"
+XTRACKERS_USA = "Vereinigte Staaten von Amerika"
 
-# Every file lists Apple (60 %), Microsoft (30 %), cash (10 %), a holding with weight 0 and one without a weight.
-FILES = {
-    "amundi": "skip\n" * 19
-    + ",Name,ISIN,Anlageklasse,Gewichtung,Land,Sektor\n"
-    + f"0,Apple Inc,{APPLE},Aktie,0.6,United States,Informationstechnologie\n"
-    + f"1,Microsoft Corp,{MICROSOFT},Aktie,0.3,United States,Informationstechnologie\n"
-    + "2,,,Barmittel,0.1,,\n"
-    + "3,Zero Corp,US0000000002,Aktie,0,United States,Energie\n"
-    + "4,Unweighted Corp,US0000000003,Aktie,,United States,Energie\n",
-    "invesco": "skip\n" * 5
-    + "Full name,Weight,ISIN\n"
-    + f"Apple Inc USD0.00001,60,{APPLE}\n"
-    + f"Microsoft Corp USD0.00000625,30,{MICROSOFT}\n"
-    + "Cash,10,\n"
-    + "Zero Corp,0,US0000000002\n"
-    + "Unweighted Corp,,US0000000003\n",
-    "hanetf": "skip\n" * 3
-    + "Security Description,Trading Currency,Exposure Country,ISIN,Weight\n"
-    + ",,,,\n"
-    + f"Apple Inc USD0.00001,USD,United States,{APPLE},0.6\n"
-    + f"Microsoft Corp,USD,United States,{MICROSOFT},0.3\n"
-    + "Cash,USD,Cash,NONE,0.1\n"
-    + "Zero Corp,USD,United States,US0000000002,0\n"
-    + "Unweighted Corp,USD,United States,US0000000003,\n",
-    "xtrackers": "skip\n" * 3
-    + ",Name,ISIN,Country,Industry Classification,Weighting\n"
-    + f"1,Apple Inc,{APPLE},Vereinigte Staaten von Amerika,Informationstechnologie,0.6\n"
-    + f"2,Microsoft Corp,{MICROSOFT},Vereinigte Staaten von Amerika,Informationstechnologie,0.3\n"
-    + "3,Cash,_CURRENCYUSD,-,unbekannt,0.1\n"
-    + "4,Zero Corp,US0000000002,Jersey,Energie,0\n"
-    + "5,Unweighted Corp,US0000000003,Jersey,Energie,N/A\n",
-    "iShares": "skip\n" * 2
-    + "Emittententicker,Name,Sektor,Gewichtung (%),Standort,Marktwährung\n"
-    + 'AAPL,Apple Inc,IT,"60,00",Vereinigte Staaten,USD\n'
-    + 'MSFT,Microsoft Corp,IT,"30,00",Vereinigte Staaten,USD\n'
-    + 'USD,Cash,Barmittel & Derivate,"10,00",-,USD\n'
-    + 'ZERO,Zero Corp,Energie,"0,00",Jersey,USD\n'
-    + "NONE,Unweighted Corp,Energie,,Jersey,USD\n",
+WRITERS: dict[str, Callable] = {
+    "iShares": write_ishares,
+    "amundi": write_amundi,
+    "xtrackers": write_xtrackers,
+    "hanetf": write_hanetf,
+    "invesco": write_invesco,
 }
 
-USA = "Vereinigte Staaten"
-EXPECTED = {
+# Every file lists Apple (60 %), Microsoft (30 %), cash (10 %), a holding with weight 0 and one without a weight.
+ROWS = {
+    "iShares": [
+        ("AAPL", "APPLE", "IT", "Aktien", "600", USA),
+        ("MSFT", "MICROSOFT", "IT", "Aktien", "300", USA),
+        ("USD", "USD CASH", CASH, "Geldmarkt", "100", USA),
+        ("ZERO", "ZERO", "Energie", "Aktien", "0", "Jersey"),
+        ("NONE", "UNWEIGHTED", "Energie", "Aktien", "-", "Jersey"),
+    ],
     "amundi": [
-        (APPLE, None, "Apple Inc", "IT", USA, 600.0),
-        (MICROSOFT, None, "Microsoft Corp", "IT", USA, 300.0),
-        (None, None, "Barmittel", None, None, 100.0),
+        ("EQUITY_ORDINARY", "AAPL UW", APPLE, "APPLE INC", 0.6, "USD", "Information Technology", "United States"),
+        ("EQUITY_ORDINARY", "MSFT UW", MICROSOFT, "MICROSOFT", 0.3, "USD", "Information Technology", "United States"),
+        ("CASH", None, None, None, 0.1, "EUR", None, None),
+        ("EQUITY_ORDINARY", "ZERO UW", "US0000000002", "ZERO", 0.0, "USD", "Energy", "Jersey"),
+        ("EQUITY_ORDINARY", "NONE UW", "US0000000003", "UNWEIGHTED", None, "USD", "Energy", "Jersey"),
+    ],
+    "xtrackers": [
+        ("APPLE INC", APPLE, XTRACKERS_USA, "Aktien", "Informationstechnologie", 0.6),
+        ("MICROSOFT", MICROSOFT, XTRACKERS_USA, "Aktien", "Informationstechnologie", 0.3),
+        ("US DOLLAR", "_CURRENCYUSD", XTRACKERS_USA, "Cash", "unbekannt", 0.1),
+        ("ZERO", "US0000000002", "Jersey", "Aktien", "Finanzen", 0),
+        ("UNWEIGHTED", "US0000000003", "Jersey", "Aktien", "Finanzen", "N/A"),
+    ],
+    "hanetf": [
+        ("APPLE INC USD0.00001", "United States", APPLE, 0.6),
+        ("MICROSOFT", "United States", MICROSOFT, 0.3),
+        ("CASH", "Cash", "NONE", 0.1),
+        ("ZERO", "United States", "US0000000002", 0),
+        ("UNWEIGHTED", "United States", "US0000000003", None),
+    ],
+    "invesco": [
+        ("Apple Inc USD0.00001", APPLE, 60),
+        ("Microsoft Corp USD0.00000625", MICROSOFT, 30),
+        ("Cash", None, 10),
+        ("Zero Corp", "US0000000002", 0),
+        ("Unweighted Corp", "US0000000003", None),
+    ],
+}
+
+EXPECTED = {
+    "iShares": [
+        (None, "AAPL", "APPLE", "IT", USA, 600.0),
+        (None, "MSFT", "MICROSOFT", "IT", USA, 300.0),
+        (None, None, "USD CASH", CASH, None, 100.0),
+    ],
+    "amundi": [
+        (APPLE, "AAPL", "APPLE INC", "IT", USA, 600.0),
+        (MICROSOFT, "MSFT", "MICROSOFT", "IT", USA, 300.0),
+        (None, None, "EUR CASH", CASH, None, 100.0),
+    ],
+    "xtrackers": [
+        (APPLE, None, "APPLE INC", "IT", USA, 600.0),
+        (MICROSOFT, None, "MICROSOFT", "IT", USA, 300.0),
+        (None, None, "US DOLLAR", CASH, None, 100.0),
+    ],
+    "hanetf": [
+        (APPLE, None, "APPLE INC", None, USA, 600.0),
+        (MICROSOFT, None, "MICROSOFT", None, USA, 300.0),
+        (None, None, "CASH", CASH, None, 100.0),
     ],
     "invesco": [
         (APPLE, None, "Apple Inc", None, None, 600.0),
         (MICROSOFT, None, "Microsoft Corp", None, None, 300.0),
         (None, None, "Cash", None, None, 100.0),
-    ],
-    "hanetf": [
-        (APPLE, None, "Apple Inc", None, USA, 600.0),
-        (MICROSOFT, None, "Microsoft Corp", None, USA, 300.0),
-        (None, None, "Cash", None, None, 100.0),
-    ],
-    "xtrackers": [
-        (APPLE, None, "Apple Inc", "IT", USA, 600.0),
-        (MICROSOFT, None, "Microsoft Corp", "IT", USA, 300.0),
-        (None, None, "Cash", None, None, 100.0),
-    ],
-    "iShares": [
-        (None, "AAPL", "Apple Inc", "IT", USA, 600.0),
-        (None, "MSFT", "Microsoft Corp", "IT", USA, 300.0),
-        (None, "USD", "Cash", "Barmittel & Derivate", None, 100.0),
     ],
 }
 
@@ -90,14 +112,154 @@ def _rows(holdings: pd.DataFrame) -> list[tuple]:
     return [(*row, round(wert, 9)) for row, wert in zip(labels.values.tolist(), holdings["Wert"], strict=True)]
 
 
-@pytest.mark.parametrize("editor", FILES)
-def test_normalize(tmp_path, editor):
-    path = tmp_path / "composition.csv"
-    path.write_text(FILES[editor])
-    provider = get_provider(editor)
-    holdings = provider.normalize(provider.read(path), 1000.0)
+def _holdings(path: pathlib.Path, provider: str, *rows: tuple, value: float = 1000.0) -> pd.DataFrame:
+    WRITERS[provider](path, *rows)
+    return to_holdings(get_provider(provider).read(path), value)
+
+
+@pytest.mark.parametrize("provider", ROWS)
+def test_every_format_becomes_the_same_holdings(tmp_path, caplog, provider):
+    holdings = _holdings(tmp_path / "file", provider, *ROWS[provider])
     assert list(holdings.columns) == HOLDING_COLUMNS
-    assert _rows(holdings) == EXPECTED[editor]
+    assert _rows(holdings) == EXPECTED[provider]
+    assert caplog.text == ""  # no unknown label
+
+
+class TestIshares:
+    def test_tickers_are_text(self, tmp_path):
+        """NA is National Bank of Canada, 0700 is Tencent."""
+        tickers = ["NA", "0700", "TRUE", "1E5", "NAN"]
+        rows = [(ticker, f"N{i}", "IT", "Aktien", "1", USA) for i, ticker in enumerate(tickers)]
+        assert _holdings(tmp_path / "file", "iShares", *rows)["Emittententicker"].tolist() == tickers
+
+    @pytest.mark.parametrize(
+        "asset_class", ["FX", "Futures", "Geldmarkt", "Money Market", "Cash Collateral and Margins"]
+    )
+    def test_a_row_that_is_no_security_has_neither_ticker_nor_country(self, tmp_path, asset_class):
+        """COP is the Colombian peso, and also ConocoPhillips."""
+        holdings = _holdings(tmp_path / "file", "iShares", ("COP", "COP/USD", "-", asset_class, "5", USA))
+        assert _rows(holdings) == [(None, None, "COP/USD", CASH, None, 1000.0)]
+
+    def test_an_unknown_asset_class_counts_as_a_security(self, tmp_path):
+        holdings = _holdings(tmp_path / "file", "iShares", ("ABC", "ABC", "IT", "Genussscheine", "5", USA))
+        assert _rows(holdings) == [(None, "ABC", "ABC", "IT", USA, 1000.0)]
+
+
+class TestAmundi:
+    @pytest.mark.parametrize(
+        ("bbg", "other"),
+        [("ASML NA", "ASML"), ("NOVOB DC", "NOVO B"), ("NOVOB DC", "NOVO-B"), ("BT/A LN", "BT.A"), ("UU/ LN", "UU.")],
+    )
+    def test_the_ticker_matches_the_one_of_other_providers(self, tmp_path, bbg, other):
+        row = ("EQUITY_ORDINARY", bbg, APPLE, "A", 1.0, "EUR", "Energy", "France")
+        (ticker,) = _holdings(tmp_path / "file", "amundi", row)["Emittententicker"]
+        assert normalize_ticker(ticker) == normalize_ticker(other)
+
+    def test_a_future_has_neither_identifier_nor_country(self, tmp_path):
+        """Its ISIN is real, but Yahoo must not be asked for it."""
+        row = ("FUTURE", "FUEH7", "DE000F3WVV02", "STOXX EURO ESG-X 03/27", 1.0, "EUR", "", "Supranationals")
+        holdings = _holdings(tmp_path / "file", "amundi", row)
+        assert _rows(holdings) == [(None, None, "STOXX EURO ESG-X 03/27", CASH, None, 1000.0)]
+
+    def test_an_incomplete_composition_fails(self, tmp_path):
+        write_amundi(tmp_path / "file", *ROWS["amundi"], total=80)
+        with pytest.raises(DepotRiskError, match="5 of 80 holdings"):
+            get_provider("amundi").read(tmp_path / "file")
+
+    @pytest.mark.parametrize("answer", ['{"products":[]}', '{"products":[{"composition":null}]}', "[]"])
+    def test_an_answer_without_a_composition_fails(self, tmp_path, answer):
+        """This is what an unknown ISIN gives."""
+        (tmp_path / "file").write_text(answer)
+        with pytest.raises(DepotRiskError, match=r"amundi.*ISIN"):
+            get_provider("amundi").read(tmp_path / "file")
+
+
+@pytest.mark.parametrize("provider", ["invesco", "hanetf"])
+def test_par_value_is_cut_off_but_a_currency_name_is_kept(tmp_path, provider):
+    names = ["ACME INC USD0.001", "USD CASH", "FUSDA CORP"]
+    rows = [{"invesco": (n, APPLE, 1), "hanetf": (n, "India", APPLE, 1)}[provider] for n in names]
+    assert _holdings(tmp_path / "file", provider, *rows)["Name"].tolist() == ["ACME INC", "USD CASH", "FUSDA CORP"]
+
+
+class TestInvalidFiles:
+    @pytest.mark.parametrize("provider", ROWS)
+    @pytest.mark.parametrize("content", [b"", b"<!DOCTYPE html>\n<html>,,,\n</html>\n", b"\xff" * 200_000])
+    def test_another_kind_of_file_names_provider_and_file(self, tmp_path, provider, content):
+        path = tmp_path / "ABC123.x"
+        path.write_bytes(content)
+        with pytest.raises(DepotRiskError) as error:
+            get_provider(provider).read(path)
+        assert provider in str(error.value) and "ABC123.x" in str(error.value)
+        assert "\n" not in str(error.value)
+
+    def test_a_long_page_without_line_breaks(self, tmp_path):
+        """More than the csv module accepts in one field."""
+        (tmp_path / "page").write_text("<html>" + "x" * 200_000)
+        with pytest.raises(DepotRiskError, match="page"):
+            get_provider("iShares").read(tmp_path / "page")
+
+    def test_a_zip_archive_that_is_no_workbook(self, tmp_path):
+        with zipfile.ZipFile(tmp_path / "file", "w") as archive:
+            archive.writestr("readme.txt", "x")
+        with pytest.raises(DepotRiskError, match=r"hanetf.*XLSX"):
+            get_provider("hanetf").read(tmp_path / "file")
+
+    def test_missing_columns_are_named_in_a_csv_file(self, tmp_path):
+        path = tmp_path / "ABC123.csv"
+        header = ISHARES_COLUMNS.replace("Market Value", "Marktwert").replace("Location", "Standort")
+        path.write_text(f',"2026-12-18"\n\n{header}\n')
+        with pytest.raises(DepotRiskError) as error:
+            get_provider("iShares").read(path)
+        assert str(error.value).endswith("missing columns ['Market Value', 'Location']")
+        assert "ABC123.csv" in str(error.value) and "iShares" in str(error.value)
+
+    def test_missing_columns_are_named_in_a_workbook(self, tmp_path):
+        write_xlsx(
+            tmp_path / "file", [["Security Description", "ISIN", "Exposure Country", "Anteil"], ["A", "B", "C", 1]]
+        )
+        with pytest.raises(DepotRiskError, match=r"missing columns \['Weight'\]"):
+            get_provider("hanetf").read(tmp_path / "file")
+
+    def test_missing_columns_are_named_in_a_json_file(self, tmp_path):
+        write_amundi(tmp_path / "file", *ROWS["amundi"])
+        path = tmp_path / "file"
+        path.write_text(path.read_text().replace('"bbg"', '"ticker"'))
+        with pytest.raises(DepotRiskError, match=r"missing columns \['bbg'\]"):
+            get_provider("amundi").read(path)
+
+    @pytest.mark.parametrize("weight", ["12,5", "1.234.567", "viel"])
+    def test_a_weight_that_is_no_number_fails(self, tmp_path, weight):
+        write_ishares(tmp_path / "file", ("A", "A", "IT", "Aktien", weight, USA))
+        with pytest.raises(DepotRiskError, match=weight):
+            get_provider("iShares").read(tmp_path / "file")
+
+    @pytest.mark.parametrize("provider", ROWS)
+    def test_a_file_without_any_weight_fails(self, tmp_path, provider):
+        WRITERS[provider](tmp_path / "file", *ROWS[provider][3:])
+        with pytest.raises(DepotRiskError, match="no holding with a weight"):
+            get_provider(provider).read(tmp_path / "file")
+
+
+def test_the_header_is_found_wherever_it_is(tmp_path):
+    table = [[*HANETF_COLUMNS, "New column"], ["ACME", 1, 1.0, "INR", "X", "India", "Asia", APPLE, 0.5, "new"]]
+    for name, above in [("first", []), ("later", [["Weight", "of the fund"], *[["text"]] * 9])]:
+        write_xlsx(tmp_path / name, [*above, *table])
+        assert get_provider("hanetf").read(tmp_path / name)["Name"].tolist() == ["ACME"]
+
+
+def test_a_workbook_with_broken_styles_can_be_read_and_nothing_is_written(tmp_path):
+    WRITERS["xtrackers"](tmp_path / "original", *ROWS["xtrackers"])
+    with zipfile.ZipFile(tmp_path / "original") as original, zipfile.ZipFile(tmp_path / "file", "w") as broken:
+        for item in original.infolist():
+            broken.writestr(item, b"<broken" if item.filename == "xl/styles.xml" else original.read(item))
+    before = sorted(tmp_path.iterdir())
+    assert len(get_provider("xtrackers").read(tmp_path / "file")) == 3
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_an_unknown_provider_names_the_available_ones():
+    with pytest.raises(DepotRiskError, match=r"'ishares'.*iShares, xtrackers"):
+        get_provider("ishares")
 
 
 def _composition(**columns: list) -> pd.DataFrame:
@@ -139,38 +301,18 @@ def test_a_holding_without_name_is_called_by_its_ticker_or_isin():
     assert to_holdings(composition, 3.0)["Name"].tolist() == ["AAA", APPLE, "Unbekannt"]
 
 
-def test_a_numeric_ticker_column_stays_readable():
-    tickers = to_holdings(_composition(Emittententicker=[700.0, None]), 1.0)["Emittententicker"]
-    assert tickers.tolist()[0] == "700"
-    assert tickers.isna().tolist() == [False, True]
-
-
-def test_a_file_without_any_identifier_fails():
-    with pytest.raises(DepotRiskError, match="neither"):
-        to_holdings(_composition().drop(columns="ISIN"), 1.0)
-
-
-@pytest.mark.parametrize("editor", ["invesco", "hanetf"])
-def test_par_value_is_cut_off_but_a_currency_name_is_kept(editor):
-    composition = pd.DataFrame(
-        {"n": ["ACME INC USD0.001", "USD CASH", "FUSDA CORP"], "ISIN": [APPLE, None, MICROSOFT], "Weight": 1.0}
-    ).rename(columns={"n": {"invesco": "Full name", "hanetf": "Security Description"}[editor]})
-    names = get_provider(editor).normalize(composition, 3.0)["Name"]
-    assert names.tolist() == ["ACME INC", "USD CASH", "FUSDA CORP"]
-
-
-def _load(folder: pathlib.Path, content: str, values: list[float]) -> list[pd.DataFrame]:
-    (folder / "fund.csv").write_text(content)
-    config = {"XTR001": {"editor": "xtrackers", "url": "unused", "file_name": "fund"}}
+def _load(folder: pathlib.Path, rows: list[tuple], values: list[float]) -> list[pd.DataFrame]:
+    write_xtrackers(folder / "XTR001.xlsx", *rows)
+    config = {"XTR001": EtfSource("xtrackers", "unused")}
     return load_etf_holdings(config, folder, pd.DataFrame({"wkn": "XTR001", "Wert": values}))
 
 
 def test_an_etf_held_in_two_rows_is_loaded_once_with_the_sum(tmp_path):
-    (holdings,) = _load(tmp_path, FILES["xtrackers"], [600.0, 400.0])
+    (holdings,) = _load(tmp_path, ROWS["xtrackers"], [600.0, 400.0])
     assert _rows(holdings) == EXPECTED["xtrackers"]
 
 
-@pytest.mark.parametrize("rows", ["", "A,,0\n"])
+@pytest.mark.parametrize("rows", [[], ROWS["xtrackers"][3:]])
 def test_a_composition_without_weights_fails_and_names_the_etf(tmp_path, rows):
-    with pytest.raises(PipelineValidationError, match="XTR001"):
-        _load(tmp_path, "skip\n" * 3 + "Name,ISIN,Weighting\n" + rows, [1000.0])
+    with pytest.raises(DepotRiskError, match="XTR001"):
+        _load(tmp_path, rows, [1000.0])

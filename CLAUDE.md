@@ -31,17 +31,18 @@ uv run ruff format .
 
 ### Two-stage pipeline
 
-**Stage 1 — Download** (`download_main.download_compositions`): dispatches each `ticker_config` entry to a
-provider-specific downloader — Selenium (`download_amundi.py`, `download_invesco.py`, `download_hanetf.py`, also used
-for xtrackers) or a direct HTTP GET (iShares). XLSX files are converted to CSV via `xslx_helper.py`. Failures are
-collected and raised as one `DownloadError`; the previous file of a failed ETF is kept.
+**Stage 1 — Download** (`download_main.download_compositions`): the provider of each `ticker_config` entry downloads the
+composition in its own format to `downloads/<WKN><suffix>`: plain HTTP, only Invesco needs Chrome (Selenium). The new
+file replaces the previous one only if the provider can `read()` it. Failures are collected and raised as one
+`DownloadError`.
 
 **Stage 2 — Process** (`main.run_pipeline`):
 1. `depot.py`: read `depot.csv`, resolve the eval date (latest `DD.MM.YYYY` column with values unless given), keep
    rows with quantity > 0, split held ETFs into configured (in `ticker_config`) and unconfigured.
 2. `finance_data.py`: Yahoo price (converted to EUR), sector, country per ticker; missing prices fail loudly.
-3. `etf_handling.load_etf_holdings` reads each configured ETF's composition via its provider (`providers/`) and
-   returns one frame per ETF with the columns `schemas.HOLDING_COLUMNS`, scaled to the position's EUR value.
+3. `etf_handling.load_etf_holdings` reads each configured ETF's composition with `read()` of its provider and returns
+   one frame per ETF with the columns `schemas.HOLDING_COLUMNS`, scaled to the position's EUR value (`to_holdings`).
+   Cash, currency forwards and futures get the sector `Barmittel & Derivate` and no ticker, ISIN or country.
 4. `merge.merge_all_etfs` concatenates them and sums up rows of the same company: first by ISIN, then by ticker, then
    by name (`companies.py`). After the ISIN step it looks up holdings that still have no ticker on Yahoo (cached in
    `isin_information.csv`). Each label is the first known one, starting at the largest position. `Type = "ETF"`.
@@ -57,7 +58,8 @@ ETF, after the merge and at the end (`validation.validate_value_balance`).
 - **`cli.py`**: argparse subcommands; user-fixable errors (`errors.DepotRiskError`, `FileNotFoundError`) are printed
   without a traceback.
 - **`settings.py`**: default paths (relative to the repo root).
-- **`ticker_config.py`**: Dict mapping WKN → `{editor, url, file_name}`. Add new ETFs here.
+- **`ticker_config.py`**: Dict mapping WKN → `EtfSource(provider, source_id)`. Add new ETFs here; the README explains
+  what `source_id` is for each provider.
 - **`finance_data.py`** + **`isin_cache.py`**: all Yahoo access (yfinance). Rate limiting and refusals (401/429) raise
   `RateLimitError`; yfinance's `hide_exceptions` is off so that HTTP errors never look like an empty answer.
   An ISIN without a Yahoo match is cached with an empty `Symbol`, so it is not searched again.
@@ -66,12 +68,18 @@ ETF, after the merge and at the end (`validation.validate_value_balance`).
   sectors are known and differ, and also the first words of their names (same ticker) or both known countries (same
   name). A row with unknown labels is added only if there is one company to choose from. Different companies with the
   same name get their country: `EQT (Schweden)`.
-  Known gap: a direct stock under a foreign listing whose symbol is the ticker of another company in the same country
-  takes over that company's name if both are in the same sector, e.g. `BCO.DE` (Boeing) and `BCO` (Brink's), or if one
-  sector is unknown.
+  Known gaps:
+  - A direct stock under a foreign listing whose symbol is the ticker of another company in the same country takes over
+    that company's name if both are in the same sector, e.g. `BCO.DE` (Boeing) and `BCO` (Brink's), or if one sector is
+    unknown.
+  - A direct stock and the same stock in a fund stay two companies if both its sector and its country at Yahoo differ
+    from the ones of the fund: Garmin, Amcor, Smurfit Westrock. If they have the same name, they get their country, and
+    the pipeline logs that. Setting `Standort` in `depot.csv` to the country that the fund uses joins the two.
 - **`labels.py`** + **`mappings.toml`** (in the package): one canonical German name per sector and country, with the
   names that providers and Yahoo use as aliases. Unknown names are kept and logged; add them to `mappings.toml`.
-- **`providers/`**: one class per provider with `read()` + `normalize()`, self-registered in `_base._REGISTRY`.
+- **`providers/`**: one module per provider with `name`, `suffix`, `download()` and `read()` (`_base.Provider`), listed
+  in `providers/__init__.py`. Shared: `_http.fetch` (all HTTP requests), `_files` (CSV and XLSX; finds the header row by
+  the column names and raises `DepotRiskError` for any other file) and `_base.to_holdings`.
 - **`validation.py`**: `PipelineValidationError` and the checks for required columns and for the value balance.
 
 pandas is 3.x: an all-empty CSV column is read as float unless `dtype=str` is given, and writing strings into it
@@ -79,19 +87,18 @@ fails. Tests turn warnings raised by this package into errors (`pyproject.toml`)
 
 ### Adding a new ETF provider
 
-1. Add a downloader module (`download_<provider>.py`) and register it in `editor_download_functions`
-   (`download_main.py`).
-2. Add `providers/<provider>.py` and import it in `providers/__init__.py`. `read()` loads the file; `normalize()`
-   renames its columns to `Name`, `Gewichtung`, `ISIN` and/or `Emittententicker`, and `Sektor`/`Standort` if the file
-   has them, and ends in `to_holdings()`, which does the rest (canonical labels, missing markers, scaling).
-   Nothing else depends on the provider.
-3. Add a file and its expected holdings to `tests/test_providers.py`. Add unknown sector or country names to
-   `mappings.toml`.
+1. Add `providers/<provider>.py` and list it in `providers/__init__.py`; nothing else depends on the provider.
+   `download()` saves the file as it is. `read()` returns the columns `Name`, `Gewichtung` (on any scale), `ISIN` and/or
+   `Emittententicker`, and `Sektor`/`Standort` if the file has them; give cash and derivatives the sector `CASH_SECTOR`.
+   `to_holdings()` does the rest (canonical labels, missing markers, scaling).
+2. Add a writer for its format to `tests/compositions.py`, a file with the expected holdings to
+   `tests/test_providers.py` and the provider to `HTTP_PROVIDERS` in `tests/test_download.py` (mocked and `live` tests).
+3. Explain its `source_id` in the README. Add unknown sector or country names to `mappings.toml`.
 
 ### Data files
 
 - `./data/depot.csv`: Input — user holdings (gitignored; template in `data/depot.example.csv`).
 - `./data/isin_information.csv`: Cache of ISIN → Symbol/Sektor/Standort from Yahoo (created on first run).
 - `./data/depot_merged.csv`: Output — unified position list consumed by the dashboard.
-- `./downloads/`: ETF composition CSVs (gitignored). A download replaces a file only on success and leaves
-  everything else in the folder alone.
+- `./downloads/`: ETF compositions as `<WKN><suffix>` in the format of the provider (gitignored). A download replaces a
+  file only on success and leaves everything else in the folder alone.

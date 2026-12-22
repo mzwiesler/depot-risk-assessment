@@ -1,5 +1,6 @@
 """End-to-end tests for run_pipeline with network calls mocked out."""
 
+import logging
 import pathlib
 from unittest.mock import patch
 
@@ -12,17 +13,22 @@ from depot_risk_assessment.depot import held_positions, read_depot, resolve_eval
 from depot_risk_assessment.main import run_pipeline, single_positions
 from depot_risk_assessment.schemas import OUTPUT_COLUMNS
 from depot_risk_assessment.settings import UNRESOLVED_ETF_TYPE
+from depot_risk_assessment.ticker_config import EtfSource
 from depot_risk_assessment.validation import PipelineValidationError
+from tests.compositions import write_amundi, write_ishares, write_xtrackers
 
 TICKER_CONFIG = {
-    "XTR001": {"editor": "xtrackers", "url": "unused", "file_name": "xtrackers_fund"},
-    "ISH001": {"editor": "iShares", "url": "unused", "file_name": "ishares_fund"},
-    "NOTHELD": {"editor": "iShares", "url": "unused", "file_name": "not_downloaded"},
+    "XTR001": EtfSource("xtrackers", "unused"),
+    "ISH001": EtfSource("iShares", "unused"),
+    "AMU001": EtfSource("amundi", "not held in most tests"),
 }
+
+USA = "Vereinigte Staaten"
 
 PRICES = {
     "XTR.DE": {"Price": 100.0, "Sektor": None, "Standort": None},
     "ISH.DE": {"Price": 50.0, "Sektor": None, "Standort": None},
+    "AMU.DE": {"Price": 100.0, "Sektor": None, "Standort": None},
     "UNCONF.DE": {"Price": 10.0, "Sektor": None, "Standort": None},
     "SAP.DE": {"Price": 150.0, "Sektor": "Technology", "Standort": "Germany"},
     "GOLD.DE": {"Price": 80.0, "Sektor": None, "Standort": None},
@@ -49,14 +55,15 @@ def workspace(tmp_path: pathlib.Path) -> dict[str, pathlib.Path]:
     )
     downloads = tmp_path / "downloads"
     downloads.mkdir()
-    (downloads / "xtrackers_fund.csv").write_text(
-        "skip1\nskip2\nskip3\nName,Weighting,ISIN\nApple Inc,60.0,US0378331005\nMicrosoft Corp,40.0,US5949181045\n"
+    write_xtrackers(
+        downloads / "XTR001.xlsx",
+        ("Apple Inc", "US0378331005", "-", "Aktien", "unbekannt", 0.6),
+        ("Microsoft Corp", "US5949181045", "-", "Aktien", "unbekannt", 0.4),
     )
-    (downloads / "ishares_fund.csv").write_text(
-        "skip1\nskip2\n"
-        "Emittententicker,Name,Gewichtung (%),Sektor,Standort,Marktwährung\n"
-        'NVDA,Nvidia Corp,"70,0",IT,Vereinigte Staaten,USD\n'
-        'TSM,Taiwan Semiconductor,"30,0",IT,Taiwan,USD\n'
+    write_ishares(
+        downloads / "ISH001.csv",
+        ("NVDA", "Nvidia Corp", "IT", "Aktien", 70, USA),
+        ("TSM", "Taiwan Semiconductor", "IT", "Aktien", 30, "Taiwan"),
     )
     isin_cache = tmp_path / "isin_information.csv"
     isin_cache.write_text(
@@ -131,7 +138,7 @@ class TestRunPipeline:
         assert workspace["isin_cache"].exists()
 
     def test_missing_composition_file_has_helpful_error(self, workspace):
-        (workspace["downloads"] / "ishares_fund.csv").unlink()
+        (workspace["downloads"] / "ISH001.csv").unlink()
         with pytest.raises(FileNotFoundError, match="depot-risk download"):
             _run(workspace)
 
@@ -143,17 +150,17 @@ class TestRunPipeline:
             _run(workspace)
 
     def test_total_is_kept_to_the_cent_for_uneven_weights(self, workspace):
-        rows = "".join(f"HOLDING {i},{1 + i % 7},\n" for i in range(588))
-        (workspace["downloads"] / "xtrackers_fund.csv").write_text("skip\n" * 3 + "Name,Weighting,ISIN\n" + rows)
+        rows = [(f"HOLDING {i}", None, "-", "Aktien", "unbekannt", 1 + i % 7) for i in range(588)]
+        write_xtrackers(workspace["downloads"] / "XTR001.xlsx", *rows)
         assert _run(workspace)["Wert"].sum() == pytest.approx(3500.0, abs=1e-6)
 
     @pytest.mark.parametrize("sector", ["Technology", "Industrials"])
     def test_direct_stock_and_the_same_stock_in_an_etf_have_one_name(self, workspace, sector):
         """Yahoo and the fund may disagree on the sector, and spell the ticker differently."""
-        (workspace["downloads"] / "ishares_fund.csv").write_text(
-            "skip1\nskip2\n"
-            "Emittententicker,Name,Gewichtung (%),Sektor,Standort,Marktwährung\n"
-            'SAP.,SAP SE (XETRA),"70,0",IT,Deutschland,EUR\nSAP,SAP PLC,"30,0",IT,Irland,EUR\n'
+        write_ishares(
+            workspace["downloads"] / "ISH001.csv",
+            ("SAP.", "SAP SE (XETRA)", "IT", "Aktien", 70, "Deutschland"),
+            ("SAP", "SAP PLC", "IT", "Aktien", 30, "Irland"),
         )
         with patch.dict(PRICES, {"SAP.DE": {"Price": 150.0, "Sektor": sector, "Standort": "Germany"}}):
             result = _run(workspace)
@@ -180,18 +187,13 @@ class TestRunPipeline:
         assert _run(workspace)["Type"].tolist() == ["ETF", "ETF"]
 
 
-USA = "Vereinigte Staaten"
-
-
 class TestCompanyNames:
     """The dashboard adds up by name: one name per company, and different names for different companies."""
 
     def _names(self, workspace, etf_rows: list[tuple], direct: dict[str, tuple]) -> dict[str, float]:
         """Value per name for an iShares fund (1000 EUR) and direct stocks {ticker: (info, value, sector, country)}."""
-        rows = "".join(f'{t},{n},"{w}",{s},{c},USD\n' for t, n, s, c, w in etf_rows)
-        (workspace["downloads"] / "ishares_fund.csv").write_text(
-            "skip1\nskip2\nEmittententicker,Name,Gewichtung (%),Sektor,Standort,Marktwährung\n" + rows
-        )
+        rows = [(ticker, name, sector, "Aktien", weight, country) for ticker, name, sector, country, weight in etf_rows]
+        write_ishares(workspace["downloads"] / "ISH001.csv", *rows)
         stocks = "".join(f"W{i};{ticker};{info[0]};aktie;1\n" for i, (ticker, info) in enumerate(direct.items()))
         workspace["depot"].write_text("wkn;ticker;info;type;01.07.2026\nISH001;ISH.DE;iShares Fund;etf;20\n" + stocks)
         prices = {t: dict(zip(["Price", "Sektor", "Standort"], info[1:], strict=True)) for t, info in direct.items()}
@@ -205,8 +207,8 @@ class TestCompanyNames:
         names = self._names(
             workspace,
             [
-                ("BAC", "BANK OF AMERICA CORP", "Finanzwesen", USA, "25,0"),
-                ("GIS", "GENERAL MILLS INC", "Nichtzyklische Konsumgüter", USA, "75,0"),
+                ("BAC", "BANK OF AMERICA CORP", "Finanzwesen", USA, 25),
+                ("GIS", "GENERAL MILLS INC", "Nichtzyklische Konsumgüter", USA, 75),
             ],
             {
                 "BAC.DE": ("Verizon Communications", 4000.0, "Communication Services", "United States"),
@@ -223,7 +225,7 @@ class TestCompanyNames:
     def test_companies_with_the_same_name_get_their_country(self, workspace):
         names = self._names(
             workspace,
-            [("EQT", "EQT", "Finanzwesen", "Schweden", "60,0"), ("EQT", "EQT", "Energie", USA, "40,0")],
+            [("EQT", "EQT", "Finanzwesen", "Schweden", 60), ("EQT", "EQT", "Energie", USA, 40)],
             {"EQT.ST": ("EQT AB", 500.0, "Financial Services", "Sweden")},
         )
         assert names == {"EQT (Schweden)": 1100.0, "EQT (Vereinigte Staaten)": 400.0}
@@ -231,7 +233,7 @@ class TestCompanyNames:
     def test_a_direct_stock_named_like_another_company_gets_its_country(self, workspace):
         names = self._names(
             workspace,
-            [("EQT", "EQT", "Energie", USA, "100,0")],
+            [("EQT", "EQT", "Energie", USA, 100)],
             {"EQT.ST": ("Eqt", 500.0, "Financial Services", "Sweden")},
         )
         assert names == {"EQT (Vereinigte Staaten)": 1000.0, "EQT (Schweden)": 500.0}
@@ -239,10 +241,75 @@ class TestCompanyNames:
     def test_one_company_with_two_tickers_shares_the_name(self, workspace):
         names = self._names(
             workspace,
-            [("AAPL", "Apple Inc", "IT", USA, "100,0")],
+            [("AAPL", "Apple Inc", "IT", USA, 100)],
             {"APC.DE": ("Apple Inc", 500.0, "Technology", "United States")},
         )
         assert names == {"Apple Inc": 1500.0}
+
+    @pytest.mark.parametrize("country", ["Switzerland", "United States"])
+    def test_a_country_after_the_name_of_a_direct_stock_is_logged(self, workspace, caplog, country):
+        """Real case: iShares has Garmin as a consumer company in the USA, Yahoo as an IT company in Switzerland."""
+        with caplog.at_level(logging.INFO):
+            names = self._names(
+                workspace,
+                [("GRMN", "GARMIN LTD", "Zyklische Konsumgüter", USA, 100)],
+                {"GRMN": ("Garmin Ltd", 500.0, "Technology", country), "SAP.DE": ("SAP SE", 1.0, "IT", "Germany")},
+            )
+        messages = [r.getMessage() for r in caplog.records if "depot.csv" in r.getMessage()]
+        if country == "United States":  # what the user is told to write into depot.csv
+            assert names == {"GARMIN LTD": 1500.0, "SAP SE": 1.0}
+            assert messages == []
+        else:
+            assert names == {"GARMIN LTD (Vereinigte Staaten)": 1000.0, "GARMIN LTD (Schweiz)": 500.0, "SAP SE": 1.0}
+            assert len(messages) == 1
+            assert "['GARMIN LTD (Schweiz)']" in messages[0]
+
+    def test_a_country_after_names_that_only_funds_have_is_not_logged(self, workspace, caplog):
+        with caplog.at_level(logging.INFO):
+            self._names(
+                workspace, [("EQT", "EQT", "Finanzwesen", "Schweden", 60), ("EQT", "EQT", "Energie", USA, 40)], {}
+            )
+        assert "depot.csv" not in caplog.text
+
+    def test_a_currency_position_of_a_fund_is_not_added_to_a_company(self, workspace):
+        """COP is the ticker of ConocoPhillips, and in iShares files also the one of the Colombian peso."""
+        write_amundi(
+            workspace["downloads"] / "AMU001.json",
+            ("EQUITY_ORDINARY", "COP UN", "US20825C1045", "CONOCOPHILLIPS", 1.0, "USD", "Energy", "United States"),
+        )
+        write_ishares(
+            workspace["downloads"] / "ISH001.csv",
+            ("COP", "COP/USD", "Barmittel & Derivate", "FX", 40, USA),
+            ("COP", "CONOCO", "Energie", "Aktien", 60, USA),
+        )
+        workspace["depot"].write_text(
+            "wkn;ticker;info;type;01.07.2026\nISH001;ISH.DE;A;etf;20\nAMU001;AMU.DE;B;etf;10\n"
+        )
+        result = _run(workspace)
+        rows = result.astype(object).where(result.notna(), None).values.tolist()
+        assert rows == [
+            ["COP", "CONOCOPHILLIPS", "Energie", USA, 1600.0, "ETF"],
+            ["COP/USD", "COP/USD", "Barmittel & Derivate", None, 400.0, "ETF"],
+        ]
+
+    def test_fund_tickers_of_several_parts_are_one_company(self, workspace):
+        write_amundi(
+            workspace["downloads"] / "AMU001.json",
+            ("EQUITY_ORDINARY", "NOVOB DC", "DK0062498333", "NOVO NORDISK A/S-B", 0.6, "DKK", "Health Care", "Denmark"),
+            ("EQUITY_ORDINARY", "BT/A LN", "GB0030913577", "BT GROUP PLC", 0.4, "GBP", "Communication Services", "UK"),
+        )
+        write_ishares(
+            workspace["downloads"] / "ISH001.csv",
+            ("NOVO B", "NOVO NORDISK CLASS B", "Gesundheitsversorgung", "Aktien", 30, "Dänemark"),
+            ("BT.A", "BT GROUP", "Kommunikation", "Aktien", 70, "Vereinigtes Königreich"),
+        )
+        workspace["depot"].write_text(
+            "wkn;ticker;info;type;01.07.2026\nISH001;ISH.DE;A;etf;20\nAMU001;AMU.DE;B;etf;10\n"
+        )
+        result = _run(workspace)
+        assert result.set_index("Name")["Wert"].to_dict() == pytest.approx(
+            {"NOVO NORDISK A/S-B": 900.0, "BT GROUP": 1100.0}
+        )
 
 
 def test_single_positions():
@@ -387,6 +454,19 @@ class TestCli:
         assert exit_info.value.code == 0
         out = capsys.readouterr().out
         assert "UNCONF" in out and "no entry in ticker_config.py" in out
+
+    def test_check_shows_which_composition_files_are_there(self, tmp_path, capsys):
+        """A file with the name of an earlier version is not one of them."""
+        depot = tmp_path / "depot.csv"
+        depot.write_text("wkn;ticker;info;type;01.07.2026\nA2DVB9;2B7K.DE;SRI;etf;1\nA2JSDC;ECLM.DE;EU;etf;1\n")
+        (tmp_path / "A2DVB9.csv").write_text("x")
+        (tmp_path / "Fondszusammensetzung_Amundi MSCI Europe.csv").write_text("x")
+        with pytest.raises(SystemExit):
+            cli_main(["check", "--depot", str(depot), "--downloads", str(tmp_path)])
+        out = capsys.readouterr().out
+        assert "A2DVB9.csv ready" in out
+        assert "A2JSDC.json missing" in out
+        assert "Next step: depot-risk download" in out
 
     def test_missing_depot_exits_with_error(self, tmp_path):
         with pytest.raises(SystemExit) as exit_info:

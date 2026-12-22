@@ -18,7 +18,7 @@ uv run depot-risk run                          # download -> process -> open das
 | Step | Command | Reads | Writes |
 |------|---------|-------|--------|
 | 0. Check | `depot-risk check` | `data/depot.csv`, `downloads/` | – (prints status and the next step) |
-| 1. Download | `depot-risk download` | `ticker_config.py` | `downloads/*.csv` (ETF compositions) |
+| 1. Download | `depot-risk download` | `ticker_config.py` | `downloads/<WKN>.*` (ETF compositions) |
 | 2. Process | `depot-risk process` | depot, downloads, Yahoo Finance | `data/depot_merged.csv`, `data/isin_information.csv` |
 | 3. Dashboard | `depot-risk dashboard` | `data/depot_merged.csv` | – |
 
@@ -33,9 +33,13 @@ know WKNs, so these are not searched.
 `process` remembers Yahoo's answer for every ISIN in `data/isin_information.csv`, including "no result" (empty
 `Symbol`). To search such an ISIN again, delete its row or the whole file.
 
-Downloading uses Selenium with Chrome for Amundi, Invesco, HANetf and Xtrackers, so Chrome must be installed.
 By default only the ETFs you hold are downloaded (`--all` for every configured ETF). A composition file is replaced
-only when its download succeeds; otherwise the previous one is kept. Other files in the folder are not touched.
+only by a new one that can be read; otherwise the previous one is kept. Other files in the folder are not touched.
+Files of earlier versions, with names like `Constituent_IE00BZ02LR44.csv`, are not used any more and can be deleted.
+
+Chrome is needed for Invesco only, because that site does not answer other programs. Without Chrome, open the page of
+the fund in your browser, click "Daten exportieren", save the file as `downloads/<WKN>.xlsx` (`801498.xlsx` for the
+EQQQ) and continue with `depot-risk run --skip-download`.
 
 ## The depot file
 
@@ -56,15 +60,30 @@ wkn;ticker;info;type;01.01.2026;01.07.2026
   So are negative numbers. `1.234` is ambiguous and rejected (write `1234` or `1,234`), unless the file
   shows that the dot is its decimal separator: another quantity like `12.34` or `0.5`, and no comma in any quantity.
 - Optional `Sektor` / `Standort` columns override what Yahoo reports. German and English names both work; they are
-  mapped to one name by `depot_risk_assessment/mappings.toml`.
+  mapped to one name by `depot_risk_assessment/mappings.toml`. If a stock that you also hold through a fund is shown
+  twice (as `GARMIN` and `GARMIN LTD`, or with the country after the name), Yahoo and the fund disagree on its sector
+  and country: set `Standort` to the country that the fund uses.
 
 ## Adding an ETF
 
-Held ETFs need an entry in `depot_risk_assessment/ticker_config.py` (WKN → provider, download URL, file name) to be
-looked through. Without one, `process` keeps the ETF as a single position (shown as "ETF (nicht aufgelöst)" in the
-dashboard) and logs a warning; `--strict` turns that into an error. `depot-risk check` lists which ETFs are affected.
+Held ETFs need an entry in `depot_risk_assessment/ticker_config.py` to be looked through, with the WKN, the provider and
+the `source_id`, which is the provider's own name for the ETF:
 
-Supported providers: `iShares`, `amundi`, `invesco`, `hanetf`, `xtrackers`. See `CLAUDE.md` for adding a new one.
+```python
+"A2DVB9": EtfSource("iShares", "290846"),
+```
+
+| Provider | `source_id` | Where to find it |
+|----------|-------------|------------------|
+| `iShares` | portfolio id | the number in the address of the product page: `ishares.com/de/…/produkte/290846/…` |
+| `amundi` | ISIN | product page or your broker |
+| `xtrackers` | ISIN | product page or your broker |
+| `hanetf` | name of the holdings page | last part of the address of the holdings file: `etp.hanetf.com/INQQ-holdings` |
+| `invesco` | address of the product page | copy it from the browser |
+
+Without an entry, `process` keeps the ETF as a single position (shown as "ETF (nicht aufgelöst)" in the dashboard) and
+logs a warning; `--strict` turns that into an error. `depot-risk check` lists which ETFs are affected. See `CLAUDE.md`
+for adding a new provider.
 
 ## Development
 

@@ -12,6 +12,7 @@ import pandas as pd
 
 from depot_risk_assessment.finance_data import get_infos_for
 from depot_risk_assessment.settings import DATE_FORMAT
+from depot_risk_assessment.ticker_config import EtfSource
 from depot_risk_assessment.validation import PipelineValidationError, validate_columns
 
 logger = logging.getLogger(__name__)
@@ -210,7 +211,7 @@ def enrich_with_market_data(depot: pd.DataFrame, eval_date: str) -> pd.DataFrame
     return depot
 
 
-def split_etfs(depot: pd.DataFrame, ticker_config: dict[str, dict[str, str]]) -> tuple[dict, list[str]]:
+def split_etfs(depot: pd.DataFrame, ticker_config: dict[str, EtfSource]) -> tuple[dict[str, EtfSource], list[str]]:
     """Split held ETFs into those with a composition config (resolvable) and those without.
 
     Returns the subset of ticker_config for held ETFs, and the WKNs of held ETFs that have no config.
