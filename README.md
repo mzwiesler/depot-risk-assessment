@@ -47,7 +47,8 @@ wkn;ticker;info;type;01.01.2026;01.07.2026
 716460;SAP.DE;SAP SE;aktie;5;5
 ```
 
-- `ticker` is the Yahoo Finance symbol (used for the live price, converted to EUR).
+- `ticker` is the Yahoo Finance symbol (used for the live price, converted to EUR). For foreign stocks prefer the symbol
+  of the home exchange (`VZ` instead of `BAC.DE` for Verizon), so that they match the holdings of the ETFs.
 - `type` is `etf`, `aktie`, `krypto`, `etc`, … Only `etf` rows are looked through; everything else is one position.
 - Each `DD.MM.YYYY` column holds the quantity on that date. The latest column with values is evaluated unless you
   pass `--eval-date`. Empty or zero quantity means the position is not held on that date.

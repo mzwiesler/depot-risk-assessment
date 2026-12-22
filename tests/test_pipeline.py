@@ -180,6 +180,71 @@ class TestRunPipeline:
         assert _run(workspace)["Type"].tolist() == ["ETF", "ETF"]
 
 
+USA = "Vereinigte Staaten"
+
+
+class TestCompanyNames:
+    """The dashboard adds up by name: one name per company, and different names for different companies."""
+
+    def _names(self, workspace, etf_rows: list[tuple], direct: dict[str, tuple]) -> dict[str, float]:
+        """Value per name for an iShares fund (1000 EUR) and direct stocks {ticker: (info, value, sector, country)}."""
+        rows = "".join(f'{t},{n},"{w}",{s},{c},USD\n' for t, n, s, c, w in etf_rows)
+        (workspace["downloads"] / "ishares_fund.csv").write_text(
+            "skip1\nskip2\nEmittententicker,Name,Gewichtung (%),Sektor,Standort,Marktwährung\n" + rows
+        )
+        stocks = "".join(f"W{i};{ticker};{info[0]};aktie;1\n" for i, (ticker, info) in enumerate(direct.items()))
+        workspace["depot"].write_text("wkn;ticker;info;type;01.07.2026\nISH001;ISH.DE;iShares Fund;etf;20\n" + stocks)
+        prices = {t: dict(zip(["Price", "Sektor", "Standort"], info[1:], strict=True)) for t, info in direct.items()}
+        with patch.dict(PRICES, prices):
+            result = _run(workspace)
+        assert result["Wert"].sum() == pytest.approx(1000 + sum(info[1] for info in direct.values()))
+        return result.groupby("Name")["Wert"].sum().round(6).to_dict()
+
+    def test_a_xetra_symbol_that_is_the_ticker_of_another_company(self, workspace):
+        """BAC.DE is Verizon and GIS.DE is Gilead, but BAC is Bank of America and GIS is General Mills."""
+        names = self._names(
+            workspace,
+            [
+                ("BAC", "BANK OF AMERICA CORP", "Finanzwesen", USA, "25,0"),
+                ("GIS", "GENERAL MILLS INC", "Nichtzyklische Konsumgüter", USA, "75,0"),
+            ],
+            {
+                "BAC.DE": ("Verizon Communications", 4000.0, "Communication Services", "United States"),
+                "GIS.DE": ("Gilead Sciences", 4500.0, "Healthcare", "United States"),
+            },
+        )
+        assert names == {
+            "BANK OF AMERICA CORP": 250.0,
+            "GENERAL MILLS INC": 750.0,
+            "VERIZON COMMUNICATIONS": 4000.0,
+            "GILEAD SCIENCES": 4500.0,
+        }
+
+    def test_companies_with_the_same_name_get_their_country(self, workspace):
+        names = self._names(
+            workspace,
+            [("EQT", "EQT", "Finanzwesen", "Schweden", "60,0"), ("EQT", "EQT", "Energie", USA, "40,0")],
+            {"EQT.ST": ("EQT AB", 500.0, "Financial Services", "Sweden")},
+        )
+        assert names == {"EQT (Schweden)": 1100.0, "EQT (Vereinigte Staaten)": 400.0}
+
+    def test_a_direct_stock_named_like_another_company_gets_its_country(self, workspace):
+        names = self._names(
+            workspace,
+            [("EQT", "EQT", "Energie", USA, "100,0")],
+            {"EQT.ST": ("Eqt", 500.0, "Financial Services", "Sweden")},
+        )
+        assert names == {"EQT (Vereinigte Staaten)": 1000.0, "EQT (Schweden)": 500.0}
+
+    def test_one_company_with_two_tickers_shares_the_name(self, workspace):
+        names = self._names(
+            workspace,
+            [("AAPL", "Apple Inc", "IT", USA, "100,0")],
+            {"APC.DE": ("Apple Inc", 500.0, "Technology", "United States")},
+        )
+        assert names == {"Apple Inc": 1500.0}
+
+
 def test_single_positions():
     depot = pd.DataFrame(
         {

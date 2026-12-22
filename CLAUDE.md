@@ -42,11 +42,11 @@ collected and raised as one `DownloadError`; the previous file of a failed ETF i
 2. `finance_data.py`: Yahoo price (converted to EUR), sector, country per ticker; missing prices fail loudly.
 3. `etf_handling.load_etf_holdings` reads each configured ETF's composition via its provider (`providers/`) and
    returns one frame per ETF with the columns `schemas.HOLDING_COLUMNS`, scaled to the position's EUR value.
-4. `merge.merge_all_etfs` concatenates them, looks up holdings that have an ISIN but no ticker on Yahoo (cached in
-   `isin_information.csv`), then sums up rows of the same company: same ISIN, then same normalized ticker and
-   country, then same name. Each label is the first known one, starting at the largest position. `Type = "ETF"`.
+4. `merge.merge_all_etfs` concatenates them and sums up rows of the same company: first by ISIN, then by ticker, then
+   by name (`companies.py`). After the ISIN step it looks up holdings that still have no ticker on Yahoo (cached in
+   `isin_information.csv`). Each label is the first known one, starting at the largest position. `Type = "ETF"`.
 5. `main.single_positions`: non-ETF rows (aktie, krypto, etc, …) and unconfigured ETFs
-   (`Type = "ETF (nicht aufgelöst)"`) stay one position each. Rows with the same `merge.company_key` get the same
+   (`Type = "ETF (nicht aufgelöst)"`) stay one position each. `companies.display_names` then gives every company one
    `Name`, because the dashboard adds up by name.
 
 Output columns: `schemas.OUTPUT_COLUMNS`. Values are never rounded, that is up to the display; the sum is checked per
@@ -61,6 +61,14 @@ ETF, after the merge and at the end (`validation.validate_value_balance`).
 - **`finance_data.py`** + **`isin_cache.py`**: all Yahoo access (yfinance). Rate limiting and refusals (401/429) raise
   `RateLimitError`; yfinance's `hide_exceptions` is off so that HTTP errors never look like an empty answer.
   An ISIN without a Yahoo match is cached with an empty `Symbol`, so it is not searched again.
+- **`companies.py`**: the only place that decides whether two rows are the same company, for the merge and for the final
+  names. Candidates have the same normalized ticker and country, or the same name. They are different companies if both
+  sectors are known and differ, and also the first words of their names (same ticker) or both known countries (same
+  name). A row with unknown labels is added only if there is one company to choose from. Different companies with the
+  same name get their country: `EQT (Schweden)`.
+  Known gap: a direct stock under a foreign listing whose symbol is the ticker of another company in the same country
+  takes over that company's name if both are in the same sector, e.g. `BCO.DE` (Boeing) and `BCO` (Brink's), or if one
+  sector is unknown.
 - **`labels.py`** + **`mappings.toml`** (in the package): one canonical German name per sector and country, with the
   names that providers and Yahoo use as aliases. Unknown names are kept and logged; add them to `mappings.toml`.
 - **`providers/`**: one class per provider with `read()` + `normalize()`, self-registered in `_base._REGISTRY`.

@@ -5,6 +5,7 @@ import pathlib
 
 import pandas as pd
 
+from depot_risk_assessment.companies import display_names
 from depot_risk_assessment.depot import (
     enrich_with_market_data,
     held_positions,
@@ -15,7 +16,7 @@ from depot_risk_assessment.depot import (
 from depot_risk_assessment.etf_handling import load_etf_holdings
 from depot_risk_assessment.isin_cache import is_isin, normalize_isin
 from depot_risk_assessment.labels import canonical_country, canonical_sector
-from depot_risk_assessment.merge import company_key, merge_all_etfs
+from depot_risk_assessment.merge import merge_all_etfs
 from depot_risk_assessment.settings import (
     DEPOT_PATH,
     DOWNLOADS_DIR,
@@ -106,7 +107,7 @@ def run_pipeline(
     validate_value_balance(depot_merged["Wert"].sum(), depot["Wert"].sum(), context="the final depot merge")
 
     # The dashboard adds up by name: a stock must be called the same as a direct position and in the ETFs.
-    depot_merged["Name"] = depot_merged.groupby(company_key(depot_merged))["Name"].transform("first")
+    depot_merged["Name"] = display_names(depot_merged)
 
     output_path = pathlib.Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)

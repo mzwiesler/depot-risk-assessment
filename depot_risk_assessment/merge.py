@@ -4,30 +4,13 @@ import logging
 
 import pandas as pd
 
+from depot_risk_assessment.companies import by_name, by_ticker
 from depot_risk_assessment.isin_cache import get_infos_from_yahoo
 from depot_risk_assessment.labels import canonical_country, canonical_sector
 from depot_risk_assessment.schemas import OUTPUT_COLUMNS
 from depot_risk_assessment.validation import validate_value_balance
 
 logger = logging.getLogger(__name__)
-
-
-def normalize_ticker(ticker: str) -> str:
-    """Return the same text for all spellings of a ticker: NOVO B and NOVO-B, BRKB and BRK-B, 700 and 0700.
-
-    The leading zeros of a six-digit code (Shenzhen, Korea) stay, because 002601 and 2601 (Hong Kong) are two
-    companies in the same country.
-    """
-    key = "".join(char for char in ticker.upper() if char.isalnum())
-    if key.isdigit() and len(key) < 6:
-        key = key.lstrip("0") or "0"
-    return key or ticker
-
-
-def company_key(positions: pd.DataFrame) -> pd.Series:
-    """Identify a company by normalized ticker and country (two unknown countries are equal). Missing without ticker."""
-    tickers = positions["Emittententicker"].map(normalize_ticker, na_action="ignore").astype("str")
-    return tickers + "|" + positions["Standort"].fillna("")
 
 
 def _fill_from_yahoo(holdings: pd.DataFrame, isin_cache: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -52,7 +35,8 @@ def _collapse(holdings: pd.DataFrame, key: pd.Series) -> pd.DataFrame:
 
     Rows without a key stay as they are.
     """
-    groups = holdings.assign(key=key).sort_values("Wert", ascending=False, kind="stable").groupby("key", sort=False)
+    by_size = holdings.assign(key=key).sort_values(["Wert", "Name"], ascending=[False, True])
+    groups = by_size.groupby("key", sort=False)
     collapsed = groups.first().assign(Wert=groups["Wert"].sum())
     return pd.concat([collapsed, holdings[key.isna()]], ignore_index=True)
 
@@ -64,11 +48,11 @@ def merge_all_etfs(etfs: list[pd.DataFrame], isin_cache: pd.DataFrame) -> tuple[
 
     holdings = pd.concat(etfs, ignore_index=True)
     total = holdings["Wert"].sum()
-    holdings, isin_cache = _fill_from_yahoo(holdings, isin_cache)
-
     merged = _collapse(holdings, holdings["ISIN"])
-    merged = _collapse(merged, company_key(merged))
-    merged = _collapse(merged, merged["Name"].str.strip().str.casefold())
+    # After the ISINs, so that the ticker of any fund wins over the one of Yahoo, which may be a foreign listing.
+    merged, isin_cache = _fill_from_yahoo(merged, isin_cache)
+    merged = _collapse(merged, by_ticker(merged))
+    merged = _collapse(merged, by_name(merged))
     # Not earlier: a row without a ticker must be able to take over the ticker of a row with the same name.
     merged["Emittententicker"] = merged["Emittententicker"].fillna(merged["Name"])
 

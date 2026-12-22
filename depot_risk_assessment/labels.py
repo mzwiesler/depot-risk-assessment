@@ -12,8 +12,9 @@ logger = logging.getLogger(__name__)
 _MISSING = ["", "-", "nan", "none", "unbekannt"]
 
 
-def _key(label: str) -> str:
-    return " ".join(label.split()).casefold()  # split() also removes the no-break spaces of iShares
+def fold_text(text: str) -> str:
+    """Text for comparisons: case and additional spaces do not matter, a no-break space (iShares) is a space."""
+    return " ".join(text.split()).casefold()
 
 
 def build_index(table: dict[str, list[str]], missing: Iterable[str] = _MISSING) -> dict[str, str | None]:
@@ -21,9 +22,9 @@ def build_index(table: dict[str, list[str]], missing: Iterable[str] = _MISSING) 
     index: dict[str, str | None] = dict.fromkeys(missing)
     for canonical, aliases in table.items():
         for alias in [canonical, *aliases]:
-            if _key(alias) in index:
+            if fold_text(alias) in index:
                 raise ValueError(f"mappings.toml: {alias!r} is listed twice or is a marker for a missing value")
-            index[_key(alias)] = canonical
+            index[fold_text(alias)] = canonical
     return index
 
 
@@ -34,10 +35,10 @@ _COUNTRIES = build_index(_tables["countries"], missing=[*_MISSING, "cash"])  # H
 
 def _canonical(labels: pd.Series, index: dict[str, str | None], kind: str) -> pd.Series:
     names = {label: " ".join(str(label).split()) for label in labels.dropna().unique()}
-    unknown = sorted({name for name in names.values() if _key(name) not in index})
+    unknown = sorted({name for name in names.values() if fold_text(name) not in index})
     if unknown:
         logger.warning(f"Unknown {kind} names (add them to mappings.toml): {unknown}")
-    return labels.map({label: index.get(_key(name), name) for label, name in names.items()}).astype("str")
+    return labels.map({label: index.get(fold_text(name), name) for label, name in names.items()}).astype("str")
 
 
 def canonical_sector(labels: pd.Series) -> pd.Series:
