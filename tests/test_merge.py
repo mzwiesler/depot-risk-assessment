@@ -37,9 +37,10 @@ def _merge(*etfs: pd.DataFrame, cache: pd.DataFrame | None = None, symbols: dict
             return_value={"sector": "Technology", "country": "United States"},
         ),
     ):
-        merged, cache = merge_all_etfs(list(etfs), _cache() if cache is None else cache)
+        merged, cache, not_looked_up = merge_all_etfs(list(etfs), _cache() if cache is None else cache)
     assert list(merged.columns) == OUTPUT_COLUMNS
     assert (merged["Type"] == "ETF").all()
+    assert not_looked_up.empty  # Yahoo answers every search
     assert merged[["Emittententicker", "Name"]].notna().all(axis=None)
     assert merged["Wert"].sum() == pytest.approx(sum(etf["Wert"].sum() for etf in etfs), abs=1e-9)
     return merged, cache, [c.args[0] for c in search.call_args_list]

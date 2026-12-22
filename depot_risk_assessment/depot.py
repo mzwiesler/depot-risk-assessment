@@ -66,8 +66,11 @@ def read_depot(path: str | pathlib.Path) -> pd.DataFrame:
         raise PipelineValidationError(f"Cannot read {path}: {str(e).strip()}") from None
     depot[quantity_columns] = raw[quantity_columns].apply(lambda col: col.str.strip()).replace("", None)
     depot = depot.dropna(how="all").reset_index(drop=True)  # Excel leaves ";;;;" lines at the end
+    for col in ["wkn", "ticker", "info"]:
+        depot[col] = depot[col].str.strip().replace("", None)
+    depot["wkn"] = depot["wkn"].str.upper()  # as in ticker_config.py
     depot["type"] = depot["type"].str.strip().str.lower()
-    depot["info"] = depot["info"].str.strip().replace("", None).fillna(depot["ticker"])
+    depot["info"] = depot["info"].fillna(depot["ticker"])
     return depot
 
 
@@ -180,11 +183,16 @@ def held_positions(depot: pd.DataFrame, eval_date: str) -> pd.DataFrame:
     untyped = held.loc[held["type"].fillna("") == "", "wkn"].tolist()
     if untyped:
         raise PipelineValidationError(f"Empty 'type' in the depot for wkn {untyped} (e.g. etf, aktie, etc, krypto).")
+    without_ticker = held["wkn"].fillna(held["info"])[held["ticker"].isna()].tolist()
+    if without_ticker:
+        raise PipelineValidationError(
+            f"Empty 'ticker' in the depot for wkn {without_ticker} (it must be a Yahoo Finance symbol, e.g. EQQQ.DE)."
+        )
     return held.reset_index(drop=True)
 
 
 def enrich_with_market_data(depot: pd.DataFrame, eval_date: str) -> pd.DataFrame:
-    """Add Price/Sektor/Standort from Yahoo Finance and compute Wert (value in EUR) and Percentage.
+    """Add Price/Sektor/Standort from Yahoo Finance and compute Wert (value in EUR).
 
     Sektor/Standort values already present in the depot file take precedence over Yahoo's.
     """
@@ -206,8 +214,7 @@ def enrich_with_market_data(depot: pd.DataFrame, eval_date: str) -> pd.DataFrame
         )
 
     depot["Wert"] = depot["Price"] * depot[eval_date]
-    depot["Percentage"] = depot["Wert"] / depot["Wert"].sum() * 100
-    logger.info(f"Total depot value on {eval_date}: €{depot['Wert'].sum():,.2f}")
+    logger.info(f"Depot value with the quantities of {eval_date} at today's prices: €{depot['Wert'].sum():,.2f}")
     return depot
 
 

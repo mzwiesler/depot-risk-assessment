@@ -11,7 +11,7 @@ import pytest
 
 from depot_risk_assessment.companies import normalize_ticker
 from depot_risk_assessment.errors import DepotRiskError
-from depot_risk_assessment.etf_handling import load_etf_holdings
+from depot_risk_assessment.etf_handling import read_compositions, scale_compositions
 from depot_risk_assessment.providers import amundi, get_provider, to_holdings
 from depot_risk_assessment.schemas import HOLDING_COLUMNS
 from depot_risk_assessment.ticker_config import EtfSource
@@ -440,7 +440,7 @@ def test_a_holding_without_name_is_called_by_its_ticker_or_isin():
 def _load(folder: pathlib.Path, rows: list[tuple], values: list[float]) -> list[pd.DataFrame]:
     write_xtrackers(folder / "XTR001.xlsx", *rows)
     config = {"XTR001": EtfSource("xtrackers", "unused")}
-    return load_etf_holdings(config, folder, pd.DataFrame({"wkn": "XTR001", "Wert": values}))
+    return scale_compositions(read_compositions(config, folder), pd.DataFrame({"wkn": "XTR001", "Wert": values}))
 
 
 def test_an_etf_held_in_two_rows_is_loaded_once_with_the_sum(tmp_path):
@@ -460,7 +460,7 @@ def test_a_missing_or_invalid_file_tells_the_two_ways_out(tmp_path, rows):
         if rows:
             _load(tmp_path, rows, [1000.0])
         else:
-            load_etf_holdings({"XTR001": EtfSource("xtrackers", "x")}, tmp_path, pd.DataFrame({"wkn": [], "Wert": []}))
+            read_compositions({"XTR001": EtfSource("xtrackers", "x")}, tmp_path)
     message = str(error.value)
     assert "XTR001.xlsx" in message
     assert message.endswith(

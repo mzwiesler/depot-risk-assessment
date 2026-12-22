@@ -40,6 +40,8 @@ def download(source_id: str, target: pathlib.Path) -> None:
             "prefs",
             {"download.default_directory": str(pathlib.Path(folder).absolute()), "download.prompt_for_download": False},
         )
+        # Selenium Manager, which looks for the browser driver, sends usage statistics to plausible.io otherwise.
+        os.environ.setdefault("SE_AVOID_STATS", "true")
         try:
             logger.info("Opening Chrome to export the holdings from the Invesco page")
             driver = webdriver.Chrome(options=options)

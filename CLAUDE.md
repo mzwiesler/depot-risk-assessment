@@ -39,14 +39,17 @@ incomplete composition (the weights do not add up). Failures are collected and r
 **Stage 2 — Process** (`main.run_pipeline`):
 1. `depot.py`: read `depot.csv`, resolve the eval date (latest `DD.MM.YYYY` column with values unless given), keep
    rows with quantity > 0, split held ETFs into configured (in `ticker_config`) and unconfigured.
-2. `finance_data.py`: Yahoo price (converted to EUR), sector, country per ticker; missing prices fail loudly.
-3. `etf_handling.load_etf_holdings` reads each configured ETF's composition with `read()` of its provider and returns
-   one frame per ETF with the columns `schemas.HOLDING_COLUMNS`, scaled to the position's EUR value (`to_holdings`).
-   Cash, currency forwards and futures get the sector `Barmittel & Derivate` and no ticker, ISIN or country. Invesco
-   does not mark them, so there it is every holding without an ISIN; a log line names them.
+2. `etf_handling.read_compositions` reads each configured ETF's composition with `read()` of its provider, before any
+   request to Yahoo, so that a missing or invalid file is reported at once.
+3. `finance_data.py`: Yahoo price (converted to EUR), sector, country per ticker; missing prices fail loudly.
+   `etf_handling.scale_compositions` then returns one frame per ETF with the columns `schemas.HOLDING_COLUMNS`,
+   scaled to the position's EUR value (`to_holdings`). Cash, currency forwards and futures get the sector
+   `Barmittel & Derivate` and no ticker, ISIN or country. Invesco does not mark them, so there it is every holding
+   without an ISIN; a log line names them.
 4. `merge.merge_all_etfs` concatenates them and sums up rows of the same company: first by ISIN, then by ticker, then
    by name (`companies.py`). After the ISIN step it looks up holdings that still have no ticker on Yahoo (cached in
-   `isin_information.csv`). Each label is the first known one, starting at the largest position. `Type = "ETF"`.
+   `isin_information.csv`, also after Ctrl+C); the last log line warns about those that Yahoo gave no answer for. Each
+   label is the first known one, starting at the largest position. `Type = "ETF"`.
 5. `main.single_positions`: non-ETF rows (aktie, krypto, etc, …) and unconfigured ETFs
    (`Type = "ETF (nicht aufgelöst)"`) stay one position each. `companies.display_names` then gives every company one
    `Name`, because the dashboard adds up by name.
@@ -56,8 +59,8 @@ ETF, after the merge and at the end (`validation.validate_value_balance`).
 
 ### Supporting modules
 
-- **`cli.py`**: argparse subcommands; user-fixable errors (`errors.DepotRiskError`, `FileNotFoundError`) are printed
-  without a traceback.
+- **`cli.py`**: argparse subcommands; user-fixable errors (`errors.DepotRiskError`, `OSError`) and Ctrl+C are reported
+  without a traceback. The dashboard only listens on localhost.
 - **`dashboard.py`** + **`dashboard_data.py`**: the Streamlit page, and the pure functions behind it (reading the
   output CSV, filters, breakdowns, one row per `Name`). Only the page imports Streamlit.
 - **`settings.py`**: default paths (relative to the repo root).

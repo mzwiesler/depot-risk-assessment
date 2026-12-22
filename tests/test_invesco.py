@@ -1,5 +1,6 @@
 """Tests for the Invesco download with a fake browser. The real page cannot be tested without Chrome."""
 
+import os
 import pathlib
 
 import pytest
@@ -100,6 +101,17 @@ def test_without_a_finished_file_it_fails_and_explains_the_manual_download(tmp_p
     assert "\n" not in str(error.value)
     assert list(tmp_path.iterdir()) == []
     assert chrome.last.closed
+
+
+@pytest.mark.parametrize(("setting", "expected"), [(None, "true"), ("false", "false")])
+def test_selenium_sends_no_usage_statistics_unless_the_user_wants_it(tmp_path, chrome, monkeypatch, setting, expected):
+    monkeypatch.setenv("SE_AVOID_STATS", setting or "")
+    if setting is None:
+        monkeypatch.delenv("SE_AVOID_STATS")
+    seen = []
+    monkeypatch.setattr(chrome, "get", lambda self, url: seen.append(os.environ.get("SE_AVOID_STATS")))
+    _download(tmp_path)
+    assert seen == [expected]
 
 
 def test_a_missing_export_button_fails_without_waiting_for_input(tmp_path, chrome):

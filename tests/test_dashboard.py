@@ -4,11 +4,16 @@ import io
 import json
 import os
 import pathlib
+import signal
+import subprocess
+import sys
+import time
 
 import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from depot_risk_assessment.cli import main as cli_main
 from depot_risk_assessment.dashboard_data import (
     OTHER,
     UNKNOWN,
@@ -247,6 +252,12 @@ class TestPage:
         app = _app(monkeypatch, tmp_path / "missing.csv")
         assert "depot-risk run" in app.error[0].value
 
+    def test_the_default_file_is_the_one_the_pipeline_writes(self, monkeypatch):
+        monkeypatch.delenv("DEPOT_MERGED_PATH", raising=False)
+        monkeypatch.setattr("depot_risk_assessment.settings.OUTPUT_PATH", pathlib.Path("elsewhere/merged.csv"))
+        app = AppTest.from_file(str(DASHBOARD)).run(timeout=30)
+        assert "`elsewhere/merged.csv`" in app.error[0].value
+
     def test_a_new_file_is_read_again(self, tmp_path, monkeypatch):
         path = _write(tmp_path, ROWS)
         app = _app(monkeypatch, path)
@@ -268,3 +279,42 @@ class TestPage:
     def test_completely_empty_label_columns_are_unknown(self, tmp_path, monkeypatch):
         app = _app(monkeypatch, _write(tmp_path, "X,SOME FUND,NA,NA,1.0,ETF\n"))
         assert app.multiselect[1].options == [UNKNOWN]
+
+
+def test_the_dashboard_command_is_local_and_ends_with_ctrl_c(tmp_path):
+    """The real command with a real signal to its process group, which is what a terminal sends."""
+    log = tmp_path / "log.txt"
+    command = [sys.executable, "-m", "depot_risk_assessment", "dashboard", "--output", str(_write(tmp_path, ROWS))]
+    with log.open("w") as file:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            env={**os.environ, "STREAMLIT_SERVER_HEADLESS": "true"},  # opens no browser
+        )
+    try:
+        deadline = time.monotonic() + 60
+        while "URL:" not in log.read_text() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        time.sleep(0.5)  # the rest of the output
+        os.killpg(process.pid, signal.SIGINT)
+        exit_code = process.wait(30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    output = log.read_text()
+    assert exit_code == 0, output
+    assert "Traceback" not in output
+    # Streamlit prints a "Network URL" if other computers can open the page
+    assert "http://localhost:" in output and "Network URL" not in output
+
+
+@pytest.mark.parametrize("path", ["missing.csv", "."])
+def test_the_dashboard_command_needs_a_file(tmp_path, capsys, monkeypatch, path):
+    monkeypatch.setattr("subprocess.call", lambda *args, **kwargs: 0)  # does not start Streamlit
+    with pytest.raises(SystemExit) as exit_info:
+        cli_main(["dashboard", "--output", str(tmp_path / path)])
+    assert exit_info.value.code == 1
+    assert "depot-risk process" in capsys.readouterr().err

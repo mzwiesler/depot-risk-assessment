@@ -15,9 +15,9 @@ from depot_risk_assessment.dashboard_data import (
     positions_csv,
     read_merged,
 )
-from depot_risk_assessment.settings import UNRESOLVED_ETF_TYPE
+from depot_risk_assessment.settings import OUTPUT_PATH, UNRESOLVED_ETF_TYPE
 
-DATA_PATH = os.environ.get("DEPOT_MERGED_PATH", "./data/depot_merged.csv")
+DATA_PATH = os.environ.get("DEPOT_MERGED_PATH", str(OUTPUT_PATH))
 
 
 @st.cache_data
