@@ -3,7 +3,7 @@
 import pandas as pd
 import pytest
 
-from depot_risk_assessment.labels import build_index, canonical_country, canonical_sector
+from depot_risk_assessment.labels import CASH_SECTOR, build_index, canonical_country, canonical_sector
 
 SECTORS = {
     # canonical: iShares, GICS, Yahoo, Xtrackers and the older Amundi names
@@ -55,7 +55,7 @@ COUNTRIES = {
     "Indien": ["India"],
     "Indonesien": ["Indonesia"],
     "Kolumbien": ["Colombia"],
-    "Korea": ["South Korea", "Südkorea", "Republik Korea", "Korea, Republik", "Republic of Korea"],
+    "Korea": ["South Korea", "Südkorea", "Süd Korea", "Republik Korea", "Korea, Republik", "Republic of Korea"],
     "Kuwait": ["Kuwait"],
     "Malaysia": ["Malaysia"],
     "Mexiko": ["Mexico"],
@@ -72,11 +72,13 @@ COUNTRIES = {
     "Ungarn": ["Hungary"],
     "Vereinigte Arabische Emirate": ["United Arab Emirates", "UAE", "Ver. Arabische Emirate", "VAE"],
     # places of incorporation, and the two values that are no country
-    "Bermuda": ["Bermuda"],
+    "Bermuda": ["Bermudas"],
     "Guernsey": ["Guernsey"],
     "Jersey": ["Jersey"],
-    "Kaimaninseln": ["Cayman Islands"],
+    "Kaimaninseln": ["Cayman Islands", "Kaiman Inseln"],
+    "Kasachstan": ["Kazakhstan"],
     "Luxemburg": ["Luxembourg"],
+    "Rumänien": ["Romania"],
     "Uruguay": ["Uruguay"],
     "Europäische Union": ["European Union"],
     "Supranational": ["Supranationals"],
@@ -94,6 +96,11 @@ def test_provider_labels_get_one_canonical_name(function, table, caplog):
     assert caplog.text == ""
 
 
+def test_the_cash_sector_is_a_canonical_name(caplog):
+    assert canonical_sector(pd.Series([CASH_SECTOR])).tolist() == [CASH_SECTOR]
+    assert caplog.text == ""
+
+
 def test_case_and_whitespace_do_not_matter():
     labels = pd.Series(["Zyklische Konsumgüter\xa0", " ZYKLISCHE KONSUMGÜTER", "information technology"])
     assert canonical_sector(labels).tolist() == ["Zyklische Konsumgüter", "Zyklische Konsumgüter", "IT"]
@@ -105,10 +112,6 @@ def test_missing_markers_become_missing(function, caplog):
     result = function(pd.Series(["", " ", "\xa0", "-", "nan", "unbekannt", "Unbekannt", "None", None, float("nan")]))
     assert result.isna().all()
     assert caplog.text == ""
-
-
-def test_cash_is_a_missing_country():
-    assert canonical_country(pd.Series(["Cash"])).isna().all()
 
 
 def test_unknown_values_are_kept_and_logged_once_per_call(caplog):

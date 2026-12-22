@@ -24,6 +24,7 @@ from depot_risk_assessment.settings import (
     OUTPUT_PATH,
     UNRESOLVED_ETF_TYPE,
 )
+from depot_risk_assessment.ticker_config import EtfSource
 from depot_risk_assessment.validation import PipelineValidationError, validate_value_balance
 
 logger = logging.getLogger(__name__)
@@ -65,8 +66,20 @@ def single_positions(depot: pd.DataFrame, unresolved_etfs: list[str]) -> pd.Data
     )
 
 
+def _log_names_with_country(positions: pd.DataFrame) -> None:
+    """A direct stock with a country in its name may be a company that a fund and Yahoo describe differently."""
+    names = positions.loc[positions["Type"] != "ETF", "Name"]
+    countries = names.str.extract(r" \(([^()]+)\)$")[0]
+    with_country = sorted(names[countries.isin(positions["Standort"].dropna())].unique())
+    if with_country:
+        logger.info(
+            f"The country was added to {with_country}, because another company has the same name. If it is the same "
+            "company, set `Standort` in depot.csv to the country that the fund uses."
+        )
+
+
 def run_pipeline(
-    ticker_config: dict[str, dict[str, str]],
+    ticker_config: dict[str, EtfSource],
     depot_path: pathlib.Path = DEPOT_PATH,
     isin_cache_path: pathlib.Path = ISIN_CACHE_PATH,
     downloads_dir: pathlib.Path = DOWNLOADS_DIR,
@@ -108,6 +121,7 @@ def run_pipeline(
 
     # The dashboard adds up by name: a stock must be called the same as a direct position and in the ETFs.
     depot_merged["Name"] = display_names(depot_merged)
+    _log_names_with_country(depot_merged)
 
     output_path = pathlib.Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)

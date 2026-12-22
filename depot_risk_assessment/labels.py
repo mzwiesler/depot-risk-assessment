@@ -2,12 +2,14 @@
 
 import logging
 import tomllib
-from collections.abc import Iterable
 from pathlib import Path
 
 import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+# The sector of cash, currency forwards and futures
+CASH_SECTOR = "Barmittel & Derivate"
 
 _MISSING = ["", "-", "nan", "none", "unbekannt"]
 
@@ -17,9 +19,9 @@ def fold_text(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def build_index(table: dict[str, list[str]], missing: Iterable[str] = _MISSING) -> dict[str, str | None]:
+def build_index(table: dict[str, list[str]]) -> dict[str, str | None]:
     """Turn {canonical: [alias, ...]} into a lookup by alias. Missing markers map to None."""
-    index: dict[str, str | None] = dict.fromkeys(missing)
+    index: dict[str, str | None] = dict.fromkeys(_MISSING)
     for canonical, aliases in table.items():
         for alias in [canonical, *aliases]:
             if fold_text(alias) in index:
@@ -30,7 +32,7 @@ def build_index(table: dict[str, list[str]], missing: Iterable[str] = _MISSING) 
 
 _tables = tomllib.loads((Path(__file__).parent / "mappings.toml").read_text(encoding="utf-8"))
 _SECTORS = build_index(_tables["sectors"])
-_COUNTRIES = build_index(_tables["countries"], missing=[*_MISSING, "cash"])  # HANetf: country "Cash"
+_COUNTRIES = build_index(_tables["countries"])
 
 
 def _canonical(labels: pd.Series, index: dict[str, str | None], kind: str) -> pd.Series:
