@@ -44,12 +44,17 @@ class ETFHandler:
             matches = depot[depot["wkn"] == key]["Wert"].values
             if len(matches) == 0:
                 raise ValueError(f"WKN {key!r} not found in depot")
-            total_value_etf = matches[0]
+            total_value_etf = matches.sum()  # the same ETF may be held in several rows (e.g. two brokers)
             ticker_config = TickerConfig(
                 wkn=key, editor=value["editor"], url=value.get("url", None), file_name=value["file_name"]
             )
             provider = get_provider(value["editor"])
             path = ticker_config.file_path(pathlib.Path(folder))
+            if not path.exists():
+                raise FileNotFoundError(
+                    f"Composition file for {key} ({value['editor']}) not found at {path}. "
+                    "Run `depot-risk download` first."
+                )
             df = provider.read(path)
             df = provider.normalize(df, total_value_etf, sector_mapping)
             etf = ETFConfig(

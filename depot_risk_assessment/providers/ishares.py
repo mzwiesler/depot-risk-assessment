@@ -2,7 +2,7 @@ import pathlib
 
 import pandas as pd
 
-from depot_risk_assessment.providers._base import _finalize, register
+from depot_risk_assessment.providers._base import _finalize, register, require_columns
 
 
 class ISharesProvider:
@@ -10,7 +10,8 @@ class ISharesProvider:
     identifier_type = "ticker"
 
     def read(self, file_path: pathlib.Path) -> pd.DataFrame:
-        return pd.read_csv(file_path, header="infer", sep=",", skiprows=2)
+        df = pd.read_csv(file_path, header="infer", sep=",", skiprows=2)
+        return require_columns(df, ["Name", "Gewichtung (%)"], file_path)
 
     def normalize(self, df: pd.DataFrame, total_value: float, sector_mapping: dict[str, str]) -> pd.DataFrame:
         df = df.rename(columns={"Gewichtung (%)": "Gewichtung", "Marktwährung": "Währung"})

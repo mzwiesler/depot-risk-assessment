@@ -1,41 +1,52 @@
+import datetime
 import os
 
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from depot_risk_assessment.settings import UNRESOLVED_ETF_TYPE
+
 DATA_PATH = os.environ.get("DEPOT_MERGED_PATH", "./data/depot_merged.csv")
+UNKNOWN = "Unbekannt"
 
 
 @st.cache_data
-def load_data(path: str) -> pd.DataFrame:
-    return pd.read_csv(path)
+def load_data(path: str, mtime: float) -> pd.DataFrame:  # mtime busts the cache when the pipeline reruns
+    df = pd.read_csv(path)
+    # Rows without sector/country must stay visible, otherwise filters silently drop value from the totals.
+    df[["Standort", "Sektor", "Type"]] = df[["Standort", "Sektor", "Type"]].fillna(UNKNOWN)
+    return df
 
 
-st.title("Interactive Dashboard Example")
+st.set_page_config(page_title="Depot Risk Assessment", layout="wide")
+st.title("Depot Risk Assessment")
 
-try:
-    df = load_data(DATA_PATH)
-except FileNotFoundError:
-    st.error(
-        f"Data file not found at `{DATA_PATH}`. "
-        "Run the pipeline first: `.venv/bin/python -m depot_risk_assessment.main`"
-    )
+if not os.path.exists(DATA_PATH):
+    st.error(f"Data file not found at `{DATA_PATH}`. Run the pipeline first: `depot-risk run`")
     st.stop()
 
-col1, col2, col3 = st.columns(3)
+mtime = os.path.getmtime(DATA_PATH)
+df = load_data(DATA_PATH, mtime)
+st.caption(f"Data: `{DATA_PATH}` · generated {datetime.datetime.fromtimestamp(mtime):%d.%m.%Y %H:%M}")
 
-standort_options = sorted([x for x in df["Standort"].dropna().unique().tolist()])
-with col1:
-    selected_standort = st.multiselect("Select Standort:", options=standort_options, default=standort_options)
+unresolved = df[df["Type"] == UNRESOLVED_ETF_TYPE]
+if len(unresolved) > 0:
+    st.warning(
+        f"{len(unresolved)} ETF(s) are shown as single positions because they have no entry in "
+        f"`ticker_config.py`: {', '.join(unresolved['Name'])}"
+    )
 
-sektor_options = sorted([x for x in df["Sektor"].dropna().unique().tolist()])
-with col2:
-    selected_sektor = st.multiselect("Select Sektor:", options=sektor_options, default=sektor_options)
 
-type_options = sorted([x for x in df["Type"].dropna().unique().tolist()])
-with col3:
-    selected_type = st.multiselect("Select Type:", options=type_options, default=type_options)
+def _options(col: str) -> list[str]:
+    return sorted(df[col].unique().tolist())
+
+
+with st.sidebar:
+    st.header("Filter")
+    selected_type = st.multiselect("Type", options=_options("Type"), default=_options("Type"))
+    selected_sektor = st.multiselect("Sektor", options=_options("Sektor"), default=_options("Sektor"))
+    selected_standort = st.multiselect("Standort", options=_options("Standort"), default=_options("Standort"))
 
 filtered_df = df[
     (df["Standort"].isin(selected_standort)) & (df["Sektor"].isin(selected_sektor)) & (df["Type"].isin(selected_type))
@@ -45,7 +56,11 @@ total_wert = filtered_df["Wert"].sum()
 grouped_wert = filtered_df.groupby(["Name"]).agg({"Wert": "sum"})["Wert"].to_frame()
 grouped_wert.reset_index(inplace=True)
 
-st.metric(label="Total Wert", value=f"€{total_wert:,.2f}")
+col1, col2, col3 = st.columns(3)
+col1.metric(label="Total Wert", value=f"€{total_wert:,.2f}")
+col2.metric(label="Positions", value=f"{len(grouped_wert):,}")
+top_share = grouped_wert["Wert"].max() / total_wert * 100 if total_wert > 0 else 0
+col3.metric(label="Largest single position", value=f"{top_share:.1f} %")
 
 type_pie_chart = px.pie(
     filtered_df,

@@ -8,69 +8,69 @@ Depot Risk Assessment harmonizes the underlying stocks across a portfolio (inclu
 
 ## Commands
 
-The project uses `uv` for dependency management and a `.venv` virtual environment.
+The project uses `uv` for dependency management and a `.venv` virtual environment. `uv sync` installs the
+`depot-risk` CLI (`depot_risk_assessment/cli.py`), the single entry point for the whole flow.
 
 ```bash
-# Install dependencies
-uv sync
+uv sync                          # install deps + dev tools (pytest, ruff)
+uv run depot-risk check          # offline status: eval date, which ETFs are configured/downloaded, next step
+uv run depot-risk download       # stage 1: fetch ETF composition files into ./downloads/ (held ETFs only; --all)
+uv run depot-risk process        # stage 2: prices + look-through -> ./data/depot_merged.csv (--eval-date, --strict)
+uv run depot-risk dashboard      # streamlit dashboard on ./data/depot_merged.csv
+uv run depot-risk run            # download + process + dashboard (--skip-download, --no-dashboard)
 
-# Run the data pipeline (fetches live prices, processes ETFs, outputs depot_merged.csv)
-.venv/bin/python -m depot_risk_assessment.main
-
-# Download fresh ETF composition files into ./downloads/
-.venv/bin/python -m depot_risk_assessment.download_main
-
-# Launch the Streamlit dashboard (reads ./data/depot_merged.csv)
-.venv/bin/streamlit run depot_risk_assessment/dashboard.py
-
-# Lint and format
-.venv/bin/ruff check depot_risk_assessment/
-.venv/bin/ruff format depot_risk_assessment/
+uv run pytest
+uv run ruff check depot_risk_assessment tests
+uv run ruff format depot_risk_assessment tests
 ```
+
+`python -m depot_risk_assessment.main` / `.download_main` still work and forward to `process` / `download`.
 
 ## Architecture
 
 ### Two-stage pipeline
 
-**Stage 1 — Download** (`download_main.py`): Iterates `ticker_config` and dispatches to a provider-specific downloader. Each downloader uses Selenium (`download_amundi.py`, `download_invesco.py`, `download_hanetf.py`) or a direct HTTP GET (`iShares`). XLSX files are converted to CSV via `xslx_helper.py` and saved to `./downloads/`.
+**Stage 1 — Download** (`download_main.download_compositions`): dispatches each `ticker_config` entry to a
+provider-specific downloader — Selenium (`download_amundi.py`, `download_invesco.py`, `download_hanetf.py`, also used
+for xtrackers) or a direct HTTP GET (iShares). XLSX files are converted to CSV via `xslx_helper.py`. Failures are
+collected and raised as one `DownloadError`; the previous file of a failed ETF is kept.
 
-**Stage 2 — Process** (`main.py`): Loads `./data/depot.csv` (the user's holdings with WKNs, quantities, and date-keyed prices), fetches live prices/sector/country via `finance_data.py` (yfinance + yahooquery), then reads each ETF's composition CSV and normalizes it through `ETFHandler` → `ETFConfig`. Provider-specific transformations live in `etf_transformations.py`. The three provider branches (Amundi, Invesco, iShares) are merged into a single `depot_merged.csv` with columns `Emittententicker`, `Name`, `Sektor`, `Standort`, `Wert`, `Type`.
+**Stage 2 — Process** (`main.run_pipeline`):
+1. `depot.py`: read `depot.csv`, resolve the eval date (latest `DD.MM.YYYY` column with values unless given), keep
+   rows with quantity > 0, split held ETFs into configured (in `ticker_config`) and unconfigured.
+2. `finance_data.py`: Yahoo price (converted to EUR), sector, country per ticker; missing prices fail loudly.
+3. `ETFHandler.from_dict` reads each configured ETF's composition via its provider (`providers/`) and scales weights
+   to the position's EUR value.
+4. `merge.merge_all_etfs`: ISIN-keyed providers are merged and enriched from Yahoo (cached in
+   `isin_information.csv`), then outer-merged with ticker-keyed iShares data. `Type = "ETF"`.
+5. Non-ETF rows (aktie, krypto, etc, …) and unconfigured ETFs (`Type = "ETF (nicht aufgelöst)"`) become single
+   positions via `prepare_single_type`. Value balance is validated after every merge.
 
-### Key data flow
-
-```
-depot.csv  ──→  load_and_enrich_depot()  ──→  depot (with Price, Wert, %)
-                                                    │
-ticker_config ──→  ETFHandler.from_dict()  ──→  etfs[]  (one ETFConfig per ETF)
-                                                    │
-                 process_amundi/invesco/ishares()   │
-                                                    ↓
-                              merge_etf_data() + prepare_single_type(aktie/krypto)
-                                                    │
-                                             depot_merged.csv
-                                                    │
-                                          dashboard.py (Streamlit)
-```
+Output columns: `Emittententicker`, `Name`, `Sektor`, `Standort`, `Wert`, `Type`.
 
 ### Supporting modules
 
+- **`cli.py`**: argparse subcommands; user-fixable errors (`errors.DepotRiskError`, `FileNotFoundError`) are printed
+  without a traceback.
+- **`settings.py`**: default paths (relative to the repo root).
 - **`ticker_config.py`**: Dict mapping WKN → `{editor, url, file_name}`. Add new ETFs here.
-- **`mapping.py`**: Country and sector normalization maps (iShares, Yahoo → canonical names).
-- **`finance_data.py`**: Yahoo Finance wrappers; caches new ISIN lookups into `./data/isin_information.csv` to avoid repeated API calls.
-- **`validation.py`**: `assert`-based sanity checks that ETF values balance across provider merges.
-- **`ticker.py`**: Standalone utility to look up WKN/ISIN → Yahoo symbol (not part of the main pipeline).
+- **`mapping.py`** + **`mappings.toml`** (in the package): country/sector normalization. Unmapped values are logged.
+- **`providers/`**: one class per provider with `read()` + `normalize()`, self-registered in `_base._REGISTRY`.
+- **`validation.py`**: `PipelineValidationError` checks that values balance across merges.
+- **`ticker.py`** (repo root): standalone WKN/ISIN → Yahoo symbol lookup, not part of the pipeline.
 
 ### Adding a new ETF provider
 
-1. Add a downloader module (`download_<provider>.py`) following the existing pattern.
-2. Register it in `editor_download_functions` in `download_main.py`.
-3. Add reader/prepare functions in `etf_transformations.py`.
-4. Handle the new editor branch in `ETFHandler.from_dict()` (`etf_handling.py`).
-5. Add a processing function in `main.py` alongside the existing `process_amundi_etfs` etc.
+1. Add a downloader module (`download_<provider>.py`) and register it in `editor_download_functions`
+   (`download_main.py`).
+2. Add `providers/<provider>.py` with `read()`/`normalize()` ending in `_finalize()`, and import it in
+   `providers/__init__.py`.
+3. Add a fixture-based test in `tests/test_providers.py`.
 
 ### Data files
 
-- `./data/depot.csv`: Input — user holdings (WKN, ticker, type, date-keyed quantity columns, Standort, Sektor).
-- `./data/isin_information.csv`: Cache of ISIN → Symbol/Sektor/Standort from Yahoo.
+- `./data/depot.csv`: Input — user holdings (gitignored; template in `data/depot.example.csv`).
+- `./data/isin_information.csv`: Cache of ISIN → Symbol/Sektor/Standort from Yahoo (created on first run).
 - `./data/depot_merged.csv`: Output — unified position list consumed by the dashboard.
-- `./downloads/`: Transient — ETF composition CSVs downloaded by `download_main.py` (gitignored, recreated each run).
+- `./downloads/`: ETF composition CSVs (gitignored). A download replaces a file only on success and leaves
+  everything else in the folder alone.

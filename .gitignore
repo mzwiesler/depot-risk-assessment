@@ -1,5 +1,7 @@
 .venv
-data
+# personal data stays local; only the example depot is tracked
+data/*
+!data/depot.example.csv
 __pycache__
 downloads
 .DS_Store

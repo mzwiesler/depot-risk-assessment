@@ -1,7 +1,9 @@
 import pandas as pd
 
 from depot_risk_assessment.dataframe_ops import (
+    map_values,
     merge_and_drop_col,
+    prepare_data_by_isin,
     prepare_single_type,
     rescale,
     sum_and_replace,
@@ -182,3 +184,36 @@ class TestPrepareSingleType:
         result = prepare_single_type(depot, "aktie")
         for col in ["Name", "Emittententicker", "Wert", "Standort", "Sektor", "Type"]:
             assert col in result.columns
+
+
+class TestMapValues:
+    MAPPING = {"Germany": "Deutschland", " ": None}
+
+    def test_unmapped_value_is_kept(self):
+        result = map_values(pd.Series(["Germany", "India"]), self.MAPPING, "country")
+        assert result.tolist() == ["Deutschland", "India"]
+
+    def test_missing_stays_missing(self):
+        result = map_values(pd.Series(["Germany", None, " "]), self.MAPPING, "country")
+        assert result.isna().tolist() == [False, True, True]
+
+    def test_warns_only_for_unknown_values(self, caplog):
+        map_values(pd.Series(["Germany", "Deutschland", "India", None]), self.MAPPING, "country")
+        assert "['India']" in caplog.text
+
+
+class TestPrepareDataByIsin:
+    def test_holdings_without_symbol_stay_separate(self):
+        holdings = pd.DataFrame(
+            {
+                "ISIN": ["X1", "X2", "X3"],
+                "Name": ["A", "B", "C"],
+                "Sektor": ["IT", "IT", "IT"],
+                "Standort": ["Indien", "Indien", "Indien"],
+                "Wert": [1.0, 2.0, 3.0],
+            }
+        )
+        cache = pd.DataFrame(columns=["ISIN", "Symbol", "Sektor", "Standort", "Name", "Emittententicker"], dtype=object)
+        result = prepare_data_by_isin(holdings, cache, ["Emittententicker", "Standort"])
+        assert dict(zip(result["Name"], result["Wert"])) == {"A": 1.0, "B": 2.0, "C": 3.0}
+        assert result["Emittententicker"].tolist() == ["A", "B", "C"]

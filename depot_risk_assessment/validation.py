@@ -1,9 +1,10 @@
 import pandas as pd
 
+from depot_risk_assessment.errors import DepotRiskError
 from depot_risk_assessment.etf_handling import ETFHandler
 
 
-class PipelineValidationError(Exception):
+class PipelineValidationError(DepotRiskError):
     pass
 
 

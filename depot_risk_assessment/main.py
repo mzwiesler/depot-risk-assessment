@@ -1,122 +1,122 @@
+"""Stage 2: turn depot.csv + downloaded ETF compositions into depot_merged.csv (one row per underlying position)."""
+
 import logging
 import pathlib
 
 import pandas as pd
 
 from depot_risk_assessment.dataframe_ops import prepare_single_type
+from depot_risk_assessment.depot import (
+    enrich_with_market_data,
+    held_positions,
+    read_depot,
+    resolve_eval_date,
+    split_etfs,
+)
 from depot_risk_assessment.etf_handling import ETFHandler
-from depot_risk_assessment.finance_data import get_infos_for
 from depot_risk_assessment.mapping import sector_mapping
 from depot_risk_assessment.merge import merge_all_etfs
-from depot_risk_assessment.ticker_config import ticker_config
-from depot_risk_assessment.validation import validate_etf, validate_value_balance
+from depot_risk_assessment.settings import (
+    DEPOT_PATH,
+    DOWNLOADS_DIR,
+    ISIN_CACHE_PATH,
+    OUTPUT_PATH,
+    UNRESOLVED_ETF_TYPE,
+)
+from depot_risk_assessment.validation import PipelineValidationError, validate_etf, validate_value_balance
 
 logger = logging.getLogger(__name__)
 
-
-def load_and_enrich_depot(path_to_depot: str, eval_date: str) -> pd.DataFrame:
-    logger.info(f"Loading depot from {path_to_depot}")
-    depot = pd.read_csv(pathlib.Path(path_to_depot), header="infer", sep=";")
-    logger.info(f"Loaded {len(depot)} positions from depot")
-
-    logger.info("Fetching market info for tickers")
-    infos = get_infos_for(depot["ticker"].to_list())
-    depot = pd.concat([depot, infos], axis=1)
-
-    logger.info(f"Calculating values for date: {eval_date}")
-    depot["Wert"] = depot["Price"] * depot[eval_date]
-    depot["Percentage"] = depot["Wert"] / depot["Wert"].sum() * 100
-
-    total_value = depot["Wert"].sum()
-    logger.info(f"Total depot value: €{total_value:,.2f}")
-
-    return depot
+ISIN_CACHE_COLUMNS = ["ISIN", "Symbol", "Sektor", "Standort", "Name"]
 
 
-def save_isin_info(ex_isin_info: pd.DataFrame, path: str = "./data/isin_information.csv") -> None:
-    logger.info(f"Saving ISIN information to {path}")
-    ex_isin_info.to_csv(path, index=False, sep=",", encoding="utf-8", mode="w")
-    logger.debug(f"Saved {len(ex_isin_info)} ISIN records")
+def load_isin_cache(path: pathlib.Path) -> pd.DataFrame:
+    if not path.exists():
+        logger.info(f"No ISIN cache at {path} yet, starting with an empty one")
+        return pd.DataFrame(columns=ISIN_CACHE_COLUMNS, dtype=object)
+    cache = pd.read_csv(path, header="infer", sep=",")
+    logger.info(f"Loaded {len(cache)} cached ISIN records from {path}")
+    return cache
 
 
-def main(
-    eval_date: str,
-    path_to_depot: str,
-    path_to_isin_info: str,
-    source_path: str,
-    sink_path: str,
-    ticker_config: dict,
-) -> None:
-    logger.info("=" * 80)
-    logger.info("Starting depot risk assessment")
-    logger.info(f"Evaluation date: {eval_date}")
-    logger.info("=" * 80)
+def save_isin_cache(cache: pd.DataFrame, path: pathlib.Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cache[[c for c in ISIN_CACHE_COLUMNS if c in cache.columns]].to_csv(path, index=False, sep=",", encoding="utf-8")
+    logger.info(f"Saved {len(cache)} ISIN records to {path}")
 
-    depot = load_and_enrich_depot(path_to_depot, eval_date)
 
-    logger.info("Initializing ETF handler")
-    etf_handler = ETFHandler.from_dict(ticker_config, source_path, depot, sector_mapping)
-    etf_total_value = depot[depot["type"] == "etf"]["Wert"].sum()
-    logger.info(f"Total ETF value in depot: €{etf_total_value:,.2f}")
-    validate_etf(etf_handler, etf_total_value)
+def single_positions(depot: pd.DataFrame, unresolved_etfs: list[str]) -> pd.DataFrame:
+    """Everything that is not broken down into ETF constituents: stocks, crypto, ETCs and unresolved ETFs."""
+    frames = []
+    for position_type in sorted(t for t in depot["type"].unique() if t != "etf"):
+        frames.append(prepare_single_type(depot, position_type))
+    if unresolved_etfs:
+        etfs = prepare_single_type(depot[depot["wkn"].isin(unresolved_etfs)], "etf")
+        etfs["Type"] = UNRESOLVED_ETF_TYPE
+        frames.append(etfs)
+    return pd.concat(frames, axis=0) if frames else pd.DataFrame()
 
-    logger.info(f"Loading ISIN information from {path_to_isin_info}")
-    ex_isin_info = pd.read_csv(pathlib.Path(path_to_isin_info), header="infer", sep=",")
-    logger.debug(f"Loaded {len(ex_isin_info)} existing ISIN records")
 
-    merged_df, ex_isin_info = merge_all_etfs(etf_handler, ex_isin_info)
+def run_pipeline(
+    ticker_config: dict[str, dict[str, str]],
+    depot_path: pathlib.Path = DEPOT_PATH,
+    isin_cache_path: pathlib.Path = ISIN_CACHE_PATH,
+    downloads_dir: pathlib.Path = DOWNLOADS_DIR,
+    output_path: pathlib.Path = OUTPUT_PATH,
+    eval_date: str | None = None,
+    strict: bool = False,
+) -> pd.DataFrame:
+    """Run the full processing stage and write the merged depot to output_path.
 
-    save_isin_info(ex_isin_info)
+    eval_date: quantity column to use (DD.MM.YYYY); defaults to the latest one with values.
+    strict: fail if a held ETF has no entry in ticker_config instead of keeping it as a single position.
+    """
+    depot = read_depot(depot_path)
+    eval_date = resolve_eval_date(depot, eval_date)
+    depot = held_positions(depot, eval_date)
+    if depot.empty:
+        raise PipelineValidationError(f"No position is held on {eval_date} (all quantities are empty or zero).")
+    logger.info(f"Evaluating {len(depot)} positions held on {eval_date}")
 
-    logger.info("Processing other asset types")
-    aktien_depot = prepare_single_type(depot, "aktie")
-    logger.info(f"Stocks value: €{aktien_depot['Wert'].sum():,.2f}")
+    etf_config, unresolved = split_etfs(depot, ticker_config)
+    if unresolved:
+        message = (
+            f"No composition config for ETFs {unresolved} in ticker_config.py; "
+            "they are kept as single positions without look-through."
+        )
+        if strict:
+            raise PipelineValidationError(message)
+        logger.warning(message)
 
-    krypto_depot = prepare_single_type(depot, "krypto")
-    logger.info(f"Crypto value: €{krypto_depot['Wert'].sum():,.2f}")
+    depot = enrich_with_market_data(depot, eval_date)
 
-    logger.info("Creating final merged depot")
-    depot_merged = pd.concat([merged_df, aktien_depot, krypto_depot], axis=0)
+    etf_handler = ETFHandler.from_dict(etf_config, str(downloads_dir), depot, sector_mapping)
+    validate_etf(etf_handler, depot.loc[depot["wkn"].isin(etf_config), "Wert"].sum())
 
-    expected_total = depot[depot["type"].isin(["etf", "aktie", "krypto"])]["Wert"].sum()
-    actual_total = depot_merged["Wert"].sum()
-    validate_value_balance(actual_total, expected_total, tolerance=1.0, context="final depot merge")
-    logger.info(f"Final merged depot value: €{actual_total:,.2f}")
+    isin_cache = load_isin_cache(pathlib.Path(isin_cache_path))
+    etf_positions, isin_cache = merge_all_etfs(etf_handler, isin_cache)
+    save_isin_cache(isin_cache, pathlib.Path(isin_cache_path))
+
+    depot_merged = pd.concat([etf_positions, single_positions(depot, unresolved)], axis=0, ignore_index=True)
+    validate_value_balance(depot_merged["Wert"].sum(), depot["Wert"].sum(), tolerance=1.0, context="final depot merge")
 
     depot_merged["Name"] = depot_merged.groupby(by=["Emittententicker", "Sektor", "Standort"], dropna=False)[
         "Name"
     ].transform("first")
 
-    logger.info(f"Saving merged depot to {sink_path}")
-    depot_merged.to_csv(sink_path, index=False, sep=",", encoding="utf-8", mode="w", na_rep="NA")
-    logger.info(f"Saved {len(depot_merged)} merged positions")
+    output_path = pathlib.Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    depot_merged.to_csv(output_path, index=False, sep=",", encoding="utf-8", na_rep="NA")
 
-    logger.info("=" * 80)
-    logger.info("Depot risk assessment completed successfully")
-    logger.info("=" * 80)
+    summary = depot_merged.groupby("Type")["Wert"].sum().sort_values(ascending=False)
+    logger.info("Value by type:\n" + "\n".join(f"  {t:<24} €{v:>14,.2f}" for t, v in summary.items()))
+    logger.info(f"Wrote {len(depot_merged)} positions (total €{depot_merged['Wert'].sum():,.2f}) to {output_path}")
+    return depot_merged
 
 
 if __name__ == "__main__":
-    import argparse
-    import datetime
+    import sys
 
-    parser = argparse.ArgumentParser(description="Run depot risk assessment pipeline")
-    parser.add_argument(
-        "--eval-date",
-        default=datetime.date.today().strftime("%d.%m.%Y"),
-        help="Evaluation date (DD.MM.YYYY)",
-    )
-    parser.add_argument("--depot", default="./data/depot.csv", help="Path to depot CSV")
-    parser.add_argument("--isin-info", default="./data/isin_information.csv", help="Path to ISIN info cache CSV")
-    parser.add_argument("--source", default="./downloads", help="Path to ETF composition downloads folder")
-    parser.add_argument("--output", default="./data/depot_merged.csv", help="Path for output merged CSV")
-    args = parser.parse_args()
+    from depot_risk_assessment.cli import main
 
-    main(
-        eval_date=args.eval_date,
-        path_to_depot=args.depot,
-        path_to_isin_info=args.isin_info,
-        source_path=args.source,
-        sink_path=args.output,
-        ticker_config=ticker_config,
-    )
+    main(["process", *sys.argv[1:]])

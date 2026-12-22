@@ -1,7 +1,7 @@
 import tomllib
 from pathlib import Path
 
-_MAPPINGS_PATH = Path(__file__).parent.parent / "data" / "mappings.toml"
+_MAPPINGS_PATH = Path(__file__).parent / "mappings.toml"
 
 
 def _load() -> dict:
