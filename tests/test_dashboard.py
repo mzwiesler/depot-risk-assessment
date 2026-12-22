@@ -121,7 +121,9 @@ class TestConsolidatedPositions:
         positions = consolidated_positions(read_merged(_write(tmp_path, ROWS)))
         data = positions_csv(positions)
         assert data.startswith(b"\xef\xbb\xbf")  # so that Excel reads the umlauts
-        pd.testing.assert_frame_equal(pd.read_csv(io.BytesIO(data), encoding="utf-8-sig"), positions)
+        assert b"Apple;IT;Vereinigte Staaten;500,0;50,0;" in data  # German Excel: ";" and decimal comma
+        read_back = pd.read_csv(io.BytesIO(data), encoding="utf-8-sig", sep=";", decimal=",")
+        pd.testing.assert_frame_equal(read_back, positions)
 
 
 def _app(monkeypatch: pytest.MonkeyPatch, path: pathlib.Path) -> AppTest:
@@ -178,7 +180,11 @@ class TestPage:
         app.multiselect[0].set_value(["aktie"]).run()
         assert not app.exception
         assert app.metric[0].value == "€600.00"
-        assert _bars(app)[0]["y"] == ["National Bank of Canada", "Apple"]
+        names, types, sectors, countries = _bars(app)
+        assert names["y"] == ["National Bank of Canada", "Apple"]
+        assert (types["y"], types["text"]) == (["aktie"], ["100.0 %"])
+        assert sectors["y"] == ["Finanzwesen", UNKNOWN]
+        assert countries["y"] == ["Kanada", "Vereinigte Staaten"]
         assert app.dataframe[0].value["Types"].tolist() == ["aktie", "aktie"]
 
     @pytest.mark.parametrize("filter_index", [0, 1, 2])
@@ -189,11 +195,53 @@ class TestPage:
         assert "No positions match" in app.info[0].value
         assert not app.get("plotly_chart") and not app.dataframe and not app.metric
 
+    def test_controls_keep_their_values_while_the_selection_is_empty(self, tmp_path, monkeypatch):
+        """Streamlit keeps the state of widgets it did not draw, but the browser shows their defaults again."""
+        app = _app(monkeypatch, _write(tmp_path, ROWS))
+        app.radio[0].set_value("€")
+        app.number_input[0].set_value(2).run()
+        app.multiselect[1].set_value([]).run()
+        assert not app.exception
+        assert app.radio[0].value == "€"
+        assert app.number_input[0].value == 2
+        app.multiselect[1].set_value(["IT", "Finanzwesen"]).run()
+        assert _bars(app)[0]["text"] == ["€400", "€300"]
+
     def test_negative_total_is_shown_in_euro(self, tmp_path, monkeypatch):
-        app = _app(monkeypatch, _write(tmp_path, "F,Future,NA,NA,-10.0,ETF\n"))
-        assert app.radio[0].disabled
-        assert _bars(app)[0]["text"] == ["-€10"]
-        assert app.metric[2].value == "n/a"
+        app = _app(monkeypatch, _write(tmp_path, "F,Future,NA,NA,-20.4,ETF\n"))
+        assert app.radio[0].options == ["%", "€"] and not app.radio[0].disabled
+        assert _bars(app)[0]["text"] == ["-€20"]
+        assert [m.value for m in app.metric] == ["-€20.40", "1", "n/a"]
+        assert any("not defined without a positive total" in c.value for c in app.caption)
+
+    def test_shares_refer_to_the_selection(self, tmp_path, monkeypatch):
+        app = _app(monkeypatch, _write(tmp_path, ROWS))
+        captions = [c.value for c in app.caption]
+        assert "Shares refer to the current selection." in captions
+        assert not any("positive total" in c for c in captions)
+
+    def test_long_names_are_shortened_on_the_axis_only(self, tmp_path, monkeypatch):
+        names = [f"ISHARES CORE MSCI EMERGING MARKETS UCITS ETF USD ({country})" for country in ("IE", "LU")]
+        rows = "".join(f"X,{name},IT,USA,{value},ETF\n" for name, value in zip(names, (300, 100), strict=True))
+        app = _app(monkeypatch, _write(tmp_path, rows + "S,SAP,IT,USA,50,aktie\n"))
+        spec = json.loads(app.get("plotly_chart")[0].proto.spec)
+        (trace,), axis = spec["data"], spec["layout"]["yaxis"]
+        assert trace["y"] == axis["tickvals"] == [*names, "SAP"]  # one bar per full name
+        assert axis["ticktext"] == ["ISHARES CORE MSCI EMERGING MARKETS UCIT\u2026"] * 2 + ["SAP"]
+        assert len(axis["ticktext"][0]) == 40
+        assert trace["customdata"][0] == f"{names[0]}: €300 · 66.7 %"
+        assert trace["hovertemplate"] == "%{customdata}<extra></extra>"
+
+    def test_download_holds_every_position_of_the_selection(self, tmp_path, monkeypatch):
+        downloaded = []
+        monkeypatch.setattr(
+            "depot_risk_assessment.dashboard_data.positions_csv",
+            lambda positions: downloaded.append(positions["Name"].tolist()) or b"",
+        )
+        app = _app(monkeypatch, _write(tmp_path, ROWS))
+        assert downloaded[-1] == ["Apple", "National Bank of Canada", "Bitcoin"]
+        app.multiselect[0].set_value(["aktie"]).run()
+        assert downloaded[-1] == ["National Bank of Canada", "Apple"]
 
     def test_missing_file(self, tmp_path, monkeypatch):
         app = _app(monkeypatch, tmp_path / "missing.csv")

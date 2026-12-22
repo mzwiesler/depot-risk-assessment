@@ -25,32 +25,44 @@ def load_data(path: str, mtime: float) -> pd.DataFrame:  # mtime busts the cache
     return read_merged(path)
 
 
-def _euro(value: float) -> str:
-    return f"{'-' if round(value) < 0 else ''}€{abs(value):,.0f}"
+def _euro(value: float, decimals: int = 0) -> str:
+    return f"{'-' if round(value, decimals) < 0 else ''}€{abs(value):,.{decimals}f}"
 
 
 def _percent(value: float) -> str:
     return "n/a" if pd.isna(value) else f"{value:.1f} %"
 
 
+def _shorten(name: str, length: int = 40) -> str:
+    return name if len(name) <= length else f"{name[: length - 1]}…"
+
+
 def bar_chart(data: pd.DataFrame, label: str, unit: str) -> go.Figure:
     """Horizontal bars in the order of `data`, first on top, labelled in the chosen unit."""
     column = "Share" if unit == "%" else "Wert"
     text = data[column].map(_percent if unit == "%" else _euro)
-    hover = [f"{_euro(wert)} · {_percent(share)}" for wert, share in zip(data["Wert"], data["Share"], strict=True)]
+    # The hover has the full name; the axis may show a shortened one.
+    hover = [
+        f"{name}: {_euro(wert)} · {_percent(share)}"
+        for name, wert, share in zip(data[label], data["Wert"], data["Share"], strict=True)
+    ]
     figure = px.bar(data, x=column, y=label, orientation="h")
     figure.update_traces(
         text=text,
         textposition="outside",
         cliponaxis=False,
         customdata=hover,
-        hovertemplate="%{y}: %{customdata}<extra></extra>",
+        hovertemplate="%{customdata}<extra></extra>",
     )
     # Room beyond the bar ends for the labels, on the left only if there are negative values.
     low, high = min(data[column].min(), 0), max(data[column].max(), 0)
     room = 0.15 * (high - low)
     figure.update_xaxes(range=[low - room if low < 0 else 0, high + room], title=None, showticklabels=False)
-    figure.update_yaxes(type="category", autorange="reversed", title=None)
+    # Shortened as tick texts only: the categories stay the full names, so two bars are never merged.
+    names = data[label].tolist()
+    figure.update_yaxes(
+        type="category", autorange="reversed", title=None, tickvals=names, ticktext=[_shorten(name) for name in names]
+    )
     figure.update_layout(height=60 + 30 * len(data), margin={"t": 10, "b": 10}, bargap=0.3)
     return figure
 
@@ -83,23 +95,28 @@ with st.sidebar:
     st.header("Filter")
     selection = filter_positions(df, types=_filter("Type"), sectors=_filter("Sektor"), countries=_filter("Standort"))
 
+# The controls are drawn before the check for an empty selection: after st.stop() Streamlit keeps the state of
+# widgets it did not draw, while the browser starts them again with their defaults.
+chosen_unit = st.radio("Unit of the bar charts", ["%", "€"], horizontal=True)
+st.caption("Shares refer to the current selection.")
+top = st.number_input("Number of top positions", min_value=1, max_value=50, value=10, step=1)
+
 if selection.empty:
     st.info("No positions match the filter. Select at least one Type, Sektor and Standort in the sidebar.")
     st.stop()
 
 positions = consolidated_positions(selection)
 total = positions["Wert"].sum()
+unit = chosen_unit if total > 0 else "€"
+if total <= 0:
+    st.caption("The charts show euros: shares are not defined without a positive total.")
 
 col1, col2, col3 = st.columns(3)
-col1.metric(label="Total Wert", value=f"€{total:,.2f}")
+col1.metric(label="Total Wert", value=_euro(total, 2))
 col2.metric(label="Positions", value=f"{len(positions):,}")
 col3.metric(label="Largest single position", value=_percent(positions["Share"].max()))
 
-# Without a positive total there are no shares to show.
-unit = st.radio("Unit of the bar charts", ["%", "€"] if total > 0 else ["€"], horizontal=True, disabled=total <= 0)
-
 st.subheader("Top positions")
-top = st.number_input("Number of positions", min_value=1, max_value=50, value=10, step=1)
 st.plotly_chart(bar_chart(positions.head(top), "Name", unit))
 
 for column in ["Type", "Sektor", "Standort"]:

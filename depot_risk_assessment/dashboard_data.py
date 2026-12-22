@@ -60,5 +60,5 @@ def consolidated_positions(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def positions_csv(positions: pd.DataFrame) -> bytes:
-    """CSV for the download button, with a byte order mark so that Excel reads the umlauts."""
-    return positions.to_csv(index=False).encode("utf-8-sig")
+    """CSV for the download button, as a German Excel expects it: ";", decimal comma, byte order mark."""
+    return positions.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
