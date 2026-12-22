@@ -22,6 +22,9 @@ uv run depot-risk run                          # download -> process -> open das
 | 2. Process | `depot-risk process` | depot, downloads, Yahoo Finance | `data/depot_merged.csv`, `data/isin_information.csv` |
 | 3. Dashboard | `depot-risk dashboard` | `data/depot_merged.csv` | – |
 
+The dashboard shows ranked bar charts (top positions, Type, Sektor, Standort) in percent or euro, with sidebar
+filters, and a table of all positions that can be downloaded as CSV (`;` separated with a decimal comma, for Excel).
+
 `depot-risk run` does 1–3 in one go (`--skip-download` to reuse existing files, `--no-dashboard` to stop after step 2).
 Steps 0–3 and `run` accept `--depot`, `--downloads`, `--isin-cache`, `--output` and `-v`; see
 `depot-risk <command> --help`.

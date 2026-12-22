@@ -58,6 +58,8 @@ ETF, after the merge and at the end (`validation.validate_value_balance`).
 
 - **`cli.py`**: argparse subcommands; user-fixable errors (`errors.DepotRiskError`, `FileNotFoundError`) are printed
   without a traceback.
+- **`dashboard.py`** + **`dashboard_data.py`**: the Streamlit page, and the pure functions behind it (reading the
+  output CSV, filters, breakdowns, one row per `Name`). Only the page imports Streamlit.
 - **`settings.py`**: default paths (relative to the repo root).
 - **`ticker_config.py`**: Dict mapping WKN → `EtfSource(provider, source_id)`. Add new ETFs here; the README explains
   what `source_id` is for each provider.

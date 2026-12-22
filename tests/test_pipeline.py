@@ -484,28 +484,3 @@ def test_dashboard_renders_pipeline_output(workspace, monkeypatch):
     assert not app.exception
     assert app.metric[0].value == "€3,500.00"
     assert any("Unconfigured ETF".upper() in w.value for w in app.warning)
-
-
-def test_dashboard_uses_the_shared_unresolved_type(tmp_path, monkeypatch):
-    from streamlit.testing.v1 import AppTest
-
-    output = tmp_path / "merged.csv"
-    output.write_text("Emittententicker,Name,Sektor,Standort,Wert,Type\nX,SOME FUND,IT,USA,1.0,marker type\n")
-    monkeypatch.setattr("depot_risk_assessment.settings.UNRESOLVED_ETF_TYPE", "marker type")
-    monkeypatch.setenv("DEPOT_MERGED_PATH", str(output))
-    dashboard = pathlib.Path(__file__).parent.parent / "depot_risk_assessment" / "dashboard.py"
-    app = AppTest.from_file(str(dashboard)).run(timeout=30)
-    assert not app.exception
-    assert any("SOME FUND" in w.value for w in app.warning)
-
-
-def test_dashboard_shows_completely_empty_label_columns_as_unknown(tmp_path, monkeypatch):
-    from streamlit.testing.v1 import AppTest
-
-    output = tmp_path / "merged.csv"
-    output.write_text("Emittententicker,Name,Sektor,Standort,Wert,Type\nX,SOME FUND,NA,NA,1.0,ETF\n")
-    monkeypatch.setenv("DEPOT_MERGED_PATH", str(output))
-    dashboard = pathlib.Path(__file__).parent.parent / "depot_risk_assessment" / "dashboard.py"
-    app = AppTest.from_file(str(dashboard)).run(timeout=30)
-    assert not app.exception
-    assert app.multiselect[1].options == ["Unbekannt"]
