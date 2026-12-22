@@ -23,7 +23,15 @@ uv run depot-risk run                          # download -> process -> open das
 | 3. Dashboard | `depot-risk dashboard` | `data/depot_merged.csv` | – |
 
 `depot-risk run` does 1–3 in one go (`--skip-download` to reuse existing files, `--no-dashboard` to stop after step 2).
-Every command accepts `--depot`, `--downloads`, `--isin-cache`, `--output` and `-v`; see `depot-risk <command> --help`.
+Steps 0–3 and `run` accept `--depot`, `--downloads`, `--isin-cache`, `--output` and `-v`; see
+`depot-risk <command> --help`.
+
+To find the Yahoo symbol for the `ticker` column, use `depot-risk lookup US67066G1040 "SAP SE"`. It takes ISINs or
+names and prints one line each, with name and exchange of the match so that a wrong hit is visible. Yahoo does not
+know WKNs, so these are not searched.
+
+`process` remembers Yahoo's answer for every ISIN in `data/isin_information.csv`, including "no result" (empty
+`Symbol`). To search such an ISIN again, delete its row or the whole file.
 
 Downloading uses Selenium with Chrome for Amundi, Invesco, HANetf and Xtrackers, so Chrome must be installed.
 By default only the ETFs you hold are downloaded (`--all` for every configured ETF). A composition file is replaced
@@ -59,6 +67,11 @@ Supported providers: `iShares`, `amundi`, `invesco`, `hanetf`, `xtrackers`. See 
 ## Development
 
 ```bash
-uv run pytest
-uv run ruff check depot_risk_assessment tests && uv run ruff format depot_risk_assessment tests
+uv run pytest            # offline; warnings raised by this package fail the run
+uv run pytest -m live    # the few tests that need the network
+uv run ruff check . && uv run ruff format .
 ```
+
+## License
+
+Apache License 2.0, see `LICENCE`.

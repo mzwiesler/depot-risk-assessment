@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 import pandas as pd
 
 from depot_risk_assessment.dataframe_ops import (
@@ -187,7 +189,7 @@ class TestPrepareSingleType:
 
 
 class TestMapValues:
-    MAPPING = {"Germany": "Deutschland", " ": None}
+    MAPPING: ClassVar = {"Germany": "Deutschland", " ": None}
 
     def test_unmapped_value_is_kept(self):
         result = map_values(pd.Series(["Germany", "India"]), self.MAPPING, "country")
@@ -215,5 +217,5 @@ class TestPrepareDataByIsin:
         )
         cache = pd.DataFrame(columns=["ISIN", "Symbol", "Sektor", "Standort", "Name", "Emittententicker"], dtype=object)
         result = prepare_data_by_isin(holdings, cache, ["Emittententicker", "Standort"])
-        assert dict(zip(result["Name"], result["Wert"])) == {"A": 1.0, "B": 2.0, "C": 3.0}
+        assert dict(zip(result["Name"], result["Wert"], strict=True)) == {"A": 1.0, "B": 2.0, "C": 3.0}
         assert result["Emittententicker"].tolist() == ["A", "B", "C"]

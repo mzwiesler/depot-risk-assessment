@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from depot_risk_assessment.cli import main as cli_main
-from depot_risk_assessment.depot import held_positions, read_depot
+from depot_risk_assessment.depot import enrich_with_market_data, held_positions, read_depot
 from depot_risk_assessment.download_main import DownloadError, download_compositions
 from depot_risk_assessment.errors import DepotRiskError
 from depot_risk_assessment.finance_data import get_info_for
@@ -48,6 +48,14 @@ def _two_dates(tmp_path: pathlib.Path, rows: list[tuple[str, str]]):
 def test_decimal_dot_proven_by_the_file_is_read_as_decimal(tmp_path):
     held = _two_dates(tmp_path, [("", "9.9999999"), ("", "99.99"), ("", "999.999"), ("", "1.234")])
     assert held["01.07.2026"].tolist() == [9.9999999, 99.99, 999.999, 1.234]
+
+
+def test_dot_read_as_decimal_is_logged_once_with_the_wkns(tmp_path, caplog):
+    with caplog.at_level(logging.INFO, logger="depot_risk_assessment.depot"):
+        _two_dates(tmp_path, [("", "207.123"), ("", "99.99"), ("", "1.000")])
+    messages = [r.getMessage() for r in caplog.records if "decimal" in r.getMessage()]
+    assert len(messages) == 1
+    assert "['W0', 'W2']" in messages[0]
 
 
 @pytest.mark.parametrize("proof", ["12.34", "1.2345", "0.5", "0.123"])
@@ -92,7 +100,7 @@ def test_depot_encodings(tmp_path, encoding):
 def test_unreadable_depot_names_the_path(tmp_path, content):
     path = tmp_path / "depot.csv"
     path.write_bytes(content)
-    with pytest.raises(PipelineValidationError, match="depot.csv"):
+    with pytest.raises(PipelineValidationError, match=r"depot\.csv"):
         read_depot(path)
 
 
@@ -156,7 +164,7 @@ def test_missing_exchange_rate_names_the_currency():
             return_value={"regularMarketPrice": 1.0, "currency": "XYZ"},
         ),
         patch("depot_risk_assessment.finance_data.yf.Ticker") as ticker,
-        pytest.raises(DepotRiskError, match="exchange rate.*XYZ"),
+        pytest.raises(DepotRiskError, match=r"exchange rate.*XYZ"),
     ):
         ticker.return_value.get_info.return_value = {}
         get_info_for("A.DE")
@@ -173,7 +181,7 @@ def test_nothing_held_fails_before_any_lookup(tmp_path):
     output = tmp_path / "out.csv"
     with (
         patch("depot_risk_assessment.depot.get_infos_for") as lookup,
-        pytest.raises(PipelineValidationError, match="01.01.2026"),
+        pytest.raises(PipelineValidationError, match=r"01\.01\.2026"),
     ):
         run_pipeline({}, depot_path=depot, output_path=output, isin_cache_path=tmp_path / "isin.csv")
     lookup.assert_not_called()
@@ -216,3 +224,12 @@ def test_failed_download_in_run_mentions_skip_download(tmp_path, capsys):
 def test_line_endings(tmp_path, newline):
     content = (HEADER + "ABC123;A.DE;A;aktie;1\nDEF456;B.DE;B;aktie;2\n").replace("\n", newline)
     assert _held(tmp_path, content)["wkn"].tolist() == ["ABC123", "DEF456"]
+
+
+@pytest.mark.parametrize("column", ["Sektor", "Standort"])
+def test_completely_empty_label_column_is_filled_from_yahoo(tmp_path, column):
+    depot = read_depot(_depot(tmp_path, f"wkn;ticker;info;type;01.01.2026;{column}\nABC123;A.DE;A;aktie;2;\n"))
+    infos = pd.DataFrame({"Price": [10.0], "Sektor": ["Technology"], "Standort": ["Germany"]})
+    with patch("depot_risk_assessment.depot.get_infos_for", return_value=infos):
+        enriched = enrich_with_market_data(held_positions(depot, "01.01.2026"), "01.01.2026")
+    assert enriched[column].tolist() == infos[column].tolist()

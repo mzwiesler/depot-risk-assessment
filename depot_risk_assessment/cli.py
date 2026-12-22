@@ -1,9 +1,10 @@
-"""Single entry point for the whole flow: `depot-risk check | download | process | dashboard | run`."""
+"""Single entry point for the whole flow: `depot-risk check | download | process | dashboard | run | lookup`."""
 
 import argparse
 import logging
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -12,6 +13,9 @@ from depot_risk_assessment.errors import DepotRiskError
 from depot_risk_assessment.ticker_config import ticker_config
 
 logger = logging.getLogger(__name__)
+
+# Six letters or digits with at least one digit
+_WKN = re.compile(r"(?=.*\d)[A-Z0-9]{6}", re.IGNORECASE)
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -125,8 +129,30 @@ def cmd_run(args: argparse.Namespace) -> int:
     return cmd_dashboard(args)
 
 
+def cmd_lookup(args: argparse.Namespace) -> int:
+    from depot_risk_assessment.finance_data import search_quote
+
+    exit_code = 0
+    for query in args.queries:
+        # Yahoo does not index WKNs, and a search for one can return an unrelated stock
+        is_wkn = _WKN.fullmatch(query)
+        quote = None if is_wkn else search_quote(query)
+        if quote is None:
+            exit_code = 1
+            hint = " (Yahoo does not know WKNs, use the ISIN or the name)" if is_wkn else ""
+            print(f"{query}: not found{hint}")
+            continue
+        details = [quote.get("shortname") or quote.get("longname"), quote.get("exchDisp") or quote.get("exchange")]
+        details = ", ".join(d for d in details if d)
+        print(f"{query}: {quote['symbol']}" + (f" ({details})" if details else ""))
+    return exit_code
+
+
 def build_parser() -> argparse.ArgumentParser:
-    paths = argparse.ArgumentParser(add_help=False)
+    verbose = argparse.ArgumentParser(add_help=False)
+    verbose.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+
+    paths = argparse.ArgumentParser(add_help=False, parents=[verbose])
     paths.add_argument("--depot", type=pathlib.Path, default=settings.DEPOT_PATH, help="holdings CSV (%(default)s)")
     paths.add_argument(
         "--isin-cache", type=pathlib.Path, default=settings.ISIN_CACHE_PATH, help="Yahoo lookup cache (%(default)s)"
@@ -135,7 +161,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--downloads", type=pathlib.Path, default=settings.DOWNLOADS_DIR, help="ETF composition files (%(default)s)"
     )
     paths.add_argument("--output", type=pathlib.Path, default=settings.OUTPUT_PATH, help="merged CSV (%(default)s)")
-    paths.add_argument("-v", "--verbose", action="store_true", help="debug logging")
 
     eval_date = argparse.ArgumentParser(add_help=False)
     eval_date.add_argument(
@@ -170,6 +195,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--skip-download", action="store_true", help="reuse the files already in the downloads folder")
     run.add_argument("--no-dashboard", action="store_true", help="stop after writing the merged CSV")
     run.set_defaults(func=cmd_run)
+    lookup = sub.add_parser("lookup", parents=[verbose], help="find the Yahoo symbol of an ISIN or name")
+    lookup.add_argument("queries", nargs="+", metavar="QUERY", help="ISIN or name")
+    lookup.set_defaults(func=cmd_lookup)
     return parser
 
 

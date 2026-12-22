@@ -9,7 +9,7 @@ from depot_risk_assessment.dataframe_ops import (
     sum_and_replace,
 )
 from depot_risk_assessment.etf_handling import ETFHandler
-from depot_risk_assessment.isin_cache import get_infos_from_yahoo
+from depot_risk_assessment.isin_cache import get_infos_from_yahoo, normalize_isin
 from depot_risk_assessment.schemas import ISHARES_EDITOR
 from depot_risk_assessment.validation import (
     validate_editor,
@@ -31,6 +31,9 @@ def process_isin_group(
     etfs = [etf.zusammensetzung for etf in etf_handler.etfs if etf.ticker_config.editor == editor]
     if not etfs:
         return pd.DataFrame(), ex_isin_info
+
+    # before merging, so that different spellings are one holding and match the cache
+    etfs = [etf.assign(ISIN=etf["ISIN"].map(normalize_isin)) for etf in etfs]
 
     logger.info(f"Processing {editor} ETFs ({len(etfs)} funds)")
 
@@ -76,7 +79,8 @@ def merge_isin_group(
     if not dfs:
         return pd.DataFrame(), ex_isin_info
 
-    ex_isin_info["Emittententicker"] = ex_isin_info["Symbol"].str.split(".").str[0]
+    # not str.split(".").str[0]: that fails if no cached holding has a symbol
+    ex_isin_info["Emittententicker"] = ex_isin_info["Symbol"].str.replace(r"\..*", "", regex=True)
 
     if len(dfs) == 1:
         merged_isin = dfs[0]

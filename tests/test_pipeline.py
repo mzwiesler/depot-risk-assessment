@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
+from yfinance.exceptions import YFRateLimitError
 
 from depot_risk_assessment.cli import main as cli_main
 from depot_risk_assessment.depot import held_positions, read_depot, resolve_eval_date, split_etfs
@@ -89,7 +90,7 @@ class TestRunPipeline:
     def test_writes_output_csv(self, workspace):
         _run(workspace)
         written = pd.read_csv(workspace["output"])
-        assert set(["Emittententicker", "Name", "Sektor", "Standort", "Wert", "Type"]) <= set(written.columns)
+        assert {"Emittententicker", "Name", "Sektor", "Standort", "Wert", "Type"} <= set(written.columns)
 
     def test_every_row_has_a_type(self, workspace):
         result = _run(workspace)
@@ -136,7 +137,7 @@ class TestRunPipeline:
     def test_missing_price_fails_loudly(self, workspace):
         with (
             patch.dict(PRICES, {"SAP.DE": {"Price": float("nan"), "Sektor": None, "Standort": None}}),
-            pytest.raises(PipelineValidationError, match="SAP.DE"),
+            pytest.raises(PipelineValidationError, match=r"SAP\.DE"),
         ):
             _run(workspace)
 
@@ -148,7 +149,7 @@ class TestDepotHelpers:
 
     def test_unknown_eval_date_lists_available(self, workspace):
         depot = read_depot(workspace["depot"])
-        with pytest.raises(PipelineValidationError, match="01.07.2026"):
+        with pytest.raises(PipelineValidationError, match=r"01\.07\.2026"):
             resolve_eval_date(depot, "31.12.2030")
 
     def test_split_etfs(self, workspace):
@@ -203,6 +204,59 @@ class TestSameWknInTwoRows:
 
 
 class TestCli:
+    @pytest.mark.parametrize(
+        ("found", "exit_code", "output"),
+        [
+            (
+                {
+                    "ISIN1": {"symbol": "AAA", "shortname": "Alpha AG", "exchDisp": "XETRA"},
+                    "Two Words": {"symbol": "B"},
+                },
+                0,
+                "ISIN1: AAA (Alpha AG, XETRA)\nTwo Words: B\n",
+            ),
+            ({"ISIN1": {"symbol": "AAA", "longname": "Alpha AG"}}, 1, "ISIN1: AAA (Alpha AG)\nTwo Words: not found\n"),
+        ],
+    )
+    def test_lookup_prints_one_line_per_query(self, capsys, found, exit_code, output):
+        with (
+            patch("depot_risk_assessment.finance_data.search_quote", side_effect=found.get),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            cli_main(["lookup", "ISIN1", "Two Words"])
+        assert exit_info.value.code == exit_code
+        assert capsys.readouterr().out == output
+
+    @pytest.mark.parametrize("wkn", ["716460", "A142N1", "basf11"])
+    def test_lookup_does_not_search_wkns(self, capsys, wkn):
+        with (
+            patch("depot_risk_assessment.finance_data.search_quote") as search,
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            cli_main(["lookup", wkn])
+        assert exit_info.value.code == 1
+        search.assert_not_called()
+        hint = "not found (Yahoo does not know WKNs, use the ISIN or the name)"
+        assert capsys.readouterr().out == f"{wkn}: {hint}\n"
+
+    def test_lookup_searches_a_six_letter_name(self, capsys):
+        with (
+            patch("depot_risk_assessment.finance_data.search_quote", return_value={"symbol": "SIE.DE"}),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            cli_main(["lookup", "Nvidia"])
+        assert exit_info.value.code == 0
+
+    def test_lookup_reports_rate_limiting_without_traceback(self, capsys):
+        with (
+            patch("depot_risk_assessment.finance_data.yf.Search", side_effect=YFRateLimitError()),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            cli_main(["lookup", "SAP SE"])
+        assert exit_info.value.code == 1
+        err = capsys.readouterr().err
+        assert "rate limiting" in err and "Traceback" not in err
+
     def test_check_is_offline_and_succeeds(self, workspace, capsys):
         with pytest.raises(SystemExit) as exit_info:
             cli_main(["check", "--depot", str(workspace["depot"]), "--downloads", str(workspace["downloads"])])
@@ -239,3 +293,15 @@ def test_dashboard_uses_the_shared_unresolved_type(tmp_path, monkeypatch):
     app = AppTest.from_file(str(dashboard)).run(timeout=30)
     assert not app.exception
     assert any("SOME FUND" in w.value for w in app.warning)
+
+
+def test_dashboard_shows_completely_empty_label_columns_as_unknown(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    output = tmp_path / "merged.csv"
+    output.write_text("Emittententicker,Name,Sektor,Standort,Wert,Type\nX,SOME FUND,NA,NA,1.0,ETF\n")
+    monkeypatch.setenv("DEPOT_MERGED_PATH", str(output))
+    dashboard = pathlib.Path(__file__).parent.parent / "depot_risk_assessment" / "dashboard.py"
+    app = AppTest.from_file(str(dashboard)).run(timeout=30)
+    assert not app.exception
+    assert app.multiselect[1].options == ["Unbekannt"]

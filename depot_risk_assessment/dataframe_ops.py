@@ -32,11 +32,10 @@ def aggregate_gewichtung_by(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
 
 
 def sum_duplicates_by(df: pd.DataFrame, col_sum: str, cols_group: list[str]) -> pd.DataFrame:
-    df_grouped = df.groupby(cols_group, dropna=False).agg({col_sum: "sum"})
-    df = df.drop_duplicates(subset=cols_group)
-    df = df.drop(columns=[col_sum])
-    result = pd.merge(df, df_grouped, on=cols_group)
-    return result
+    # transform instead of a merge back on the keys, which fails for a key column that is empty in every row
+    totals = df.groupby(cols_group, dropna=False)[col_sum].transform("sum")
+    df = df.drop(columns=[col_sum]).assign(**{col_sum: totals})
+    return df.drop_duplicates(subset=cols_group).reset_index(drop=True)
 
 
 def merge_same_editors(dfs: list[pd.DataFrame], merge_cols: list[str], col_to_keep: list[str]) -> pd.DataFrame:

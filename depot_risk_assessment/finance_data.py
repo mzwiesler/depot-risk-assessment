@@ -1,11 +1,17 @@
+import contextlib
 import logging
+from collections.abc import Iterator
 
 import pandas as pd
 import yfinance as yf
+from yfinance.exceptions import YFRateLimitError
 
 from depot_risk_assessment.errors import DepotRiskError
 
 logger = logging.getLogger(__name__)
+
+# Otherwise yfinance answers an HTTP error with an empty result, which would be cached as "no sector, no country".
+yf.config.debug.hide_exceptions = False
 
 _PRICE_KEYS = ["regularMarketPrice", "currentPrice", "open", "previousClose"]
 _eur_rates: dict[str, float] = {"EUR": 1.0}
@@ -15,6 +21,28 @@ _MINOR_UNITS = {"GBp": ("GBP", 100), "GBX": ("GBP", 100), "ILA": ("ILS", 100), "
 
 class ExchangeRateError(DepotRiskError):
     pass
+
+
+class RateLimitError(DepotRiskError):
+    pass
+
+
+def _http_status(error: Exception) -> int | None:
+    return getattr(getattr(error, "response", None), "status_code", None)
+
+
+@contextlib.contextmanager
+def _report_rate_limit() -> Iterator[None]:
+    """Raise RateLimitError for a refusal. 401 is what Yahoo answers when it has not handed out a crumb."""
+    message = "Yahoo Finance is rate limiting or refusing requests. Please retry later."
+    try:
+        yield
+    except YFRateLimitError as e:
+        raise RateLimitError(message) from e
+    except Exception as e:
+        if _http_status(e) in (401, 429):
+            raise RateLimitError(message) from e
+        raise
 
 
 def _price_from(info: dict) -> float | None:
@@ -30,7 +58,10 @@ def _get_eur_rate(currency: str) -> float:
     if currency not in _eur_rates:
         message = f"No exchange rate found for currency {currency} (Yahoo symbol {currency}EUR=X)"
         try:
-            rate = _price_from(yf.Ticker(f"{currency}EUR=X").get_info())
+            with _report_rate_limit():
+                rate = _price_from(yf.Ticker(f"{currency}EUR=X").get_info())
+        except RateLimitError:
+            raise
         except Exception as e:
             raise ExchangeRateError(f"{message}: {e}") from e
         if rate is None:
@@ -42,9 +73,31 @@ def _get_eur_rate(currency: str) -> float:
 
 def get_ticker_info(ticker: str) -> dict:
     logger.debug(f"Getting info for {ticker}")
-    info = yf.Ticker(ticker).get_info()
+    with _report_rate_limit():
+        info = yf.Ticker(ticker).get_info()
     logger.debug(f"Info for {ticker} received")
     return info
+
+
+def search_quote(query: str) -> dict | None:
+    """Return Yahoo's best match for an ISIN or a name (symbol, shortname, exchDisp, ...), or None."""
+    message = f"Yahoo search for {query!r} failed"
+    try:
+        with _report_rate_limit():
+            search = yf.Search(query, max_results=1, news_count=0)
+    except RateLimitError:
+        raise
+    except Exception as e:
+        raise DepotRiskError(f"{message}: {e}") from e
+    # yfinance hides broken answers as an empty result, which must not be mistaken for "no match"
+    if "quotes" not in search.response:
+        raise DepotRiskError(f"{message}: the answer has no result list")
+    return search.quotes[0] if search.quotes else None
+
+
+def search_symbol(query: str) -> str | None:
+    quote = search_quote(query)
+    return quote["symbol"] if quote else None
 
 
 def get_info_for(ticker: str) -> dict[str, str | float | None]:
@@ -61,9 +114,12 @@ def get_info_for(ticker: str) -> dict[str, str | float | None]:
             price = price / divisor
         if currency != "EUR":
             price = price * _get_eur_rate(currency)
-    except ExchangeRateError:
+    except (ExchangeRateError, RateLimitError):
         raise  # not a problem with the ticker
     except Exception as e:
+        status = _http_status(e)
+        if status not in (None, 404):  # 404: Yahoo does not know the ticker
+            raise DepotRiskError(f"Yahoo Finance failed for {ticker} (HTTP {status}). Please retry later.") from e
         logger.error(f"Failed to get price for {ticker}: {e}")
         return {"Price": float("nan"), "Sektor": None, "Standort": None}
 
