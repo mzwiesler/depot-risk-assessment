@@ -93,12 +93,11 @@ TICKER_INFOS = {
 # (Type, ticker, name, sector, country) -> value in EUR
 EXPECTED = {
     ("ETF", "0700", "TENCENT HOLDINGS LTD", "Kommunikation", "China"): 750.0,
-    ("ETF", "BRK-B", "BERKSHIRE HATHAWAY INC CL B", "Financials", "Vereinigte Staaten"): 600.0,
-    ("ETF", "BRKB", "BERKSHIRE HATHAWAY INC CLASS B", "Finanzwesen", "Vereinigte Staaten"): 200.0,
+    ("ETF", "BRK-B", "BERKSHIRE HATHAWAY INC CL B", "Finanzwesen", "Vereinigte Staaten"): 800.0,
     ("ETF", "CASH", "CASH", "NA", "NA"): 100.0,
     ("ETF", "HONG KONG DOLLAR", "HONG KONG DOLLAR", "NA", "NA"): 200.0,
-    ("ETF", "NOVO-B", "NOVO NORDISK CLASS B", "Gesundheitsversorgung", "Dänemark"): 600.0,
-    ("ETF", "NVDA", "NVIDIA CORP", "IT", "Vereinigte Staaten"): 1900.0,
+    ("ETF", "NOVO-B", "NOVO NORDISK A/S-B", "Gesundheitsversorgung", "Dänemark"): 600.0,
+    ("ETF", "NVDA", "NVIDIA CORP ORD", "IT", "Vereinigte Staaten"): 1900.0,
     ("ETF", "SAP", "SAP", "IT", "Deutschland"): 100.0,
     ("ETF", "USD", "USD CASH", "Barmittel & Derivate", "Vereinigte Staaten"): 50.0,
     ("aktie", "SAP", "SAP", "IT", "Deutschland"): 300.0,

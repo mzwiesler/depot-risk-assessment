@@ -54,7 +54,8 @@ wkn;ticker;info;type;01.01.2026;01.07.2026
   Quantities may be written as `12`, `0.5`, `0,5` or `1.234,5`; any other text is an error.
   So are negative numbers. `1.234` is ambiguous and rejected (write `1234` or `1,234`), unless the file
   shows that the dot is its decimal separator: another quantity like `12.34` or `0.5`, and no comma in any quantity.
-- Optional `Sektor` / `Standort` columns override what Yahoo reports.
+- Optional `Sektor` / `Standort` columns override what Yahoo reports. German and English names both work; they are
+  mapped to one name by `depot_risk_assessment/mappings.toml`.
 
 ## Adding an ETF
 

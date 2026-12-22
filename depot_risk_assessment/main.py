@@ -5,7 +5,6 @@ import pathlib
 
 import pandas as pd
 
-from depot_risk_assessment.dataframe_ops import prepare_single_type
 from depot_risk_assessment.depot import (
     enrich_with_market_data,
     held_positions,
@@ -13,10 +12,10 @@ from depot_risk_assessment.depot import (
     resolve_eval_date,
     split_etfs,
 )
-from depot_risk_assessment.etf_handling import ETFHandler
+from depot_risk_assessment.etf_handling import load_etf_holdings
 from depot_risk_assessment.isin_cache import is_isin, normalize_isin
-from depot_risk_assessment.mapping import sector_mapping
-from depot_risk_assessment.merge import merge_all_etfs
+from depot_risk_assessment.labels import canonical_country, canonical_sector
+from depot_risk_assessment.merge import company_key, merge_all_etfs
 from depot_risk_assessment.settings import (
     DEPOT_PATH,
     DOWNLOADS_DIR,
@@ -24,7 +23,7 @@ from depot_risk_assessment.settings import (
     OUTPUT_PATH,
     UNRESOLVED_ETF_TYPE,
 )
-from depot_risk_assessment.validation import PipelineValidationError, validate_etf, validate_value_balance
+from depot_risk_assessment.validation import PipelineValidationError, validate_value_balance
 
 logger = logging.getLogger(__name__)
 
@@ -52,14 +51,17 @@ def save_isin_cache(cache: pd.DataFrame, path: pathlib.Path) -> None:
 
 def single_positions(depot: pd.DataFrame, unresolved_etfs: list[str]) -> pd.DataFrame:
     """Everything that is not broken down into ETF constituents: stocks, crypto, ETCs and unresolved ETFs."""
-    frames = []
-    for position_type in sorted(t for t in depot["type"].unique() if t != "etf"):
-        frames.append(prepare_single_type(depot, position_type))
-    if unresolved_etfs:
-        etfs = prepare_single_type(depot[depot["wkn"].isin(unresolved_etfs)], "etf")
-        etfs["Type"] = UNRESOLVED_ETF_TYPE
-        frames.append(etfs)
-    return pd.concat(frames, axis=0) if frames else pd.DataFrame()
+    singles = depot[(depot["type"] != "etf") | depot["wkn"].isin(unresolved_etfs)]
+    return pd.DataFrame(
+        {
+            "Emittententicker": singles["ticker"].str.split(".").str[0],
+            "Name": singles["info"].str.upper(),
+            "Sektor": canonical_sector(singles["Sektor"]),
+            "Standort": canonical_country(singles["Standort"]),
+            "Wert": singles["Wert"],
+            "Type": singles["type"].replace("etf", UNRESOLVED_ETF_TYPE),
+        }
+    )
 
 
 def run_pipeline(
@@ -95,19 +97,16 @@ def run_pipeline(
 
     depot = enrich_with_market_data(depot, eval_date)
 
-    etf_handler = ETFHandler.from_dict(etf_config, str(downloads_dir), depot, sector_mapping)
-    validate_etf(etf_handler, depot.loc[depot["wkn"].isin(etf_config), "Wert"].sum())
-
+    etfs = load_etf_holdings(etf_config, pathlib.Path(downloads_dir), depot)
     isin_cache = load_isin_cache(pathlib.Path(isin_cache_path))
-    etf_positions, isin_cache = merge_all_etfs(etf_handler, isin_cache)
+    etf_positions, isin_cache = merge_all_etfs(etfs, isin_cache)
     save_isin_cache(isin_cache, pathlib.Path(isin_cache_path))
 
-    depot_merged = pd.concat([etf_positions, single_positions(depot, unresolved)], axis=0, ignore_index=True)
-    validate_value_balance(depot_merged["Wert"].sum(), depot["Wert"].sum(), tolerance=1.0, context="final depot merge")
+    depot_merged = pd.concat([etf_positions, single_positions(depot, unresolved)], ignore_index=True)
+    validate_value_balance(depot_merged["Wert"].sum(), depot["Wert"].sum(), context="the final depot merge")
 
-    depot_merged["Name"] = depot_merged.groupby(by=["Emittententicker", "Sektor", "Standort"], dropna=False)[
-        "Name"
-    ].transform("first")
+    # The dashboard adds up by name: a stock must be called the same as a direct position and in the ETFs.
+    depot_merged["Name"] = depot_merged.groupby(company_key(depot_merged))["Name"].transform("first")
 
     output_path = pathlib.Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
