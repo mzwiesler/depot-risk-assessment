@@ -124,6 +124,9 @@ def merge_all_etfs(
     ex_isin_info: pd.DataFrame,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Combine ISIN-keyed and ticker-keyed ETF groups into the final merged holdings DataFrame."""
+    if not etf_handler.etfs:
+        return pd.DataFrame(columns=["Emittententicker", "Name", "Sektor", "Standort", "Wert", "Type"]), ex_isin_info
+
     isin_editors = list(
         {etf.ticker_config.editor for etf in etf_handler.etfs if etf.ticker_config.editor != ISHARES_EDITOR}
     )
@@ -138,8 +141,12 @@ def merge_all_etfs(
     elif ticker_merged.empty:
         merged_df = isin_merged
     else:
+        # An all-NaN key column (e.g. no Yahoo country data yet) is float64 and would refuse to merge with strings.
+        ticker_merged[merge_cols] = ticker_merged[merge_cols].astype(object)
+        isin_merged[merge_cols] = isin_merged[merge_cols].astype(object)
         merged_df = ticker_merged.merge(isin_merged, on=merge_cols, how="outer")
         merged_df = prepare_data_by_ticker(merged_df)
+    merged_df["Type"] = "ETF"
 
     expected_total = sum(etf.total_value for etf in etf_handler.etfs)
     validate_value_balance(merged_df["Wert"].sum(), expected_total, tolerance=1.0, context="total ETF merge")

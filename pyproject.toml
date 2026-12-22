@@ -1,20 +1,25 @@
 [project]
 name = "depot-risk-assessment"
 version = "0.1.0"
-description = "Project to determine the risk of a portoflio with ETFs"
+description = "Project to determine the risk of a portfolio with ETFs"
+requires-python = ">=3.12"
 dependencies = [
     "cleanco>=2.3",
     "curl-cffi>=0.13.0",
     "ipykernel>=6.29.5",
     "openpyxl>=3.1.5",
     "plotly>=6.0.1",
+    "requests>=2.31",
     "selenium>=4.40.0",
     "streamlit>=1.43.2",
-    "yahooquery>=2.3.7",
+    "yahooquery>=2.4.1",
     "yfinance>=1.1.0",
 ]
+[project.scripts]
+depot-risk = "depot_risk_assessment.cli:main"
+
 [dependency-groups]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "ruff>=0.6"]
 
 [tool.ruff]
 # Exclude a variety of commonly ignored directories.
@@ -23,7 +28,7 @@ exclude = [".git", ".venv", ".vscode"]
 line-length = 120
 indent-width = 4
 
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 # Enable Pyflakes (`F`) and a subset of the pycodestyle (`E`)  codes by default.
