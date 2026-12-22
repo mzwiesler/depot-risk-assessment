@@ -33,8 +33,8 @@ uv run ruff format .
 
 **Stage 1 — Download** (`download_main.download_compositions`): the provider of each `ticker_config` entry downloads the
 composition in its own format to `downloads/<WKN><suffix>`: plain HTTP, only Invesco needs Chrome (Selenium). The new
-file replaces the previous one only if the provider can `read()` it. Failures are collected and raised as one
-`DownloadError`.
+file replaces the previous one only if the provider can `read()` it, which raises for any other kind of file and for an
+incomplete composition (the weights do not add up). Failures are collected and raised as one `DownloadError`.
 
 **Stage 2 — Process** (`main.run_pipeline`):
 1. `depot.py`: read `depot.csv`, resolve the eval date (latest `DD.MM.YYYY` column with values unless given), keep
@@ -42,7 +42,8 @@ file replaces the previous one only if the provider can `read()` it. Failures ar
 2. `finance_data.py`: Yahoo price (converted to EUR), sector, country per ticker; missing prices fail loudly.
 3. `etf_handling.load_etf_holdings` reads each configured ETF's composition with `read()` of its provider and returns
    one frame per ETF with the columns `schemas.HOLDING_COLUMNS`, scaled to the position's EUR value (`to_holdings`).
-   Cash, currency forwards and futures get the sector `Barmittel & Derivate` and no ticker, ISIN or country.
+   Cash, currency forwards and futures get the sector `Barmittel & Derivate` and no ticker, ISIN or country. Invesco
+   does not mark them, so there it is every holding without an ISIN; a log line names them.
 4. `merge.merge_all_etfs` concatenates them and sums up rows of the same company: first by ISIN, then by ticker, then
    by name (`companies.py`). After the ISIN step it looks up holdings that still have no ticker on Yahoo (cached in
    `isin_information.csv`). Each label is the first known one, starting at the largest position. `Type = "ETF"`.
@@ -90,7 +91,8 @@ fails. Tests turn warnings raised by this package into errors (`pyproject.toml`)
 1. Add `providers/<provider>.py` and list it in `providers/__init__.py`; nothing else depends on the provider.
    `download()` saves the file as it is. `read()` returns the columns `Name`, `Gewichtung` (on any scale), `ISIN` and/or
    `Emittententicker`, and `Sektor`/`Standort` if the file has them; give cash and derivatives the sector `CASH_SECTOR`.
-   `to_holdings()` does the rest (canonical labels, missing markers, scaling).
+   It must raise for an incomplete file (`_files.check_total`), because `to_holdings()` scales whatever it gets to the
+   value of the ETF. That function also does the rest (canonical labels, missing markers).
 2. Add a writer for its format to `tests/compositions.py`, a file with the expected holdings to
    `tests/test_providers.py` and the provider to `HTTP_PROVIDERS` in `tests/test_download.py` (mocked and `live` tests).
 3. Explain its `source_id` in the README. Add unknown sector or country names to `mappings.toml`.

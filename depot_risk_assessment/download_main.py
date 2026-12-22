@@ -34,14 +34,16 @@ def download_compositions(ticker_config: dict[str, EtfSource], directory: pathli
 
     failed = []
     for wkn, source in ticker_config.items():
-        logger.info(f"Downloading {wkn} ({source.provider})")
+        etf = f"{wkn} ({source.provider}, {source.source_id})"
+        logger.info(f"Downloading {etf}")
         try:
             _download_one(source, composition_path(wkn, source, directory))
         except DepotRiskError as e:
-            logger.error(f"Download for {wkn} failed: {e}")
+            logger.debug("Details", exc_info=True)
+            logger.error(f"Download for {etf} failed: {e}")
             failed.append(wkn)
         except Exception:
-            logger.exception(f"Download for {wkn} failed")
+            logger.exception(f"Download for {etf} failed")
             failed.append(wkn)
 
     count = len(ticker_config)

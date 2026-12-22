@@ -37,10 +37,13 @@ def to_holdings(df: pd.DataFrame, total_value: float) -> pd.DataFrame:
     """Return the composition of one ETF as HOLDING_COLUMNS, with the weights scaled to total_value.
 
     df needs the columns Name, Gewichtung (on any scale) and ISIN or Emittententicker; Sektor and Standort are optional.
+    Rows with the weight 0 are dropped.
     A holding with the sector CASH_SECTOR is no security. It has no identifier, because its ticker can be the one of a
     company (COP is the Colombian peso and ConocoPhillips), and no country, because that is only the one of a currency.
     """
-    df = df.reindex(columns=["ISIN", "Emittententicker", "Name", "Sektor", "Standort", "Gewichtung"])
+    df = df[df["Gewichtung"] != 0].reindex(
+        columns=["ISIN", "Emittententicker", "Name", "Sektor", "Standort", "Gewichtung"]
+    )
     sector = canonical_sector(df["Sektor"])
     only_securities = ["ISIN", "Emittententicker", "Standort"]
     df[only_securities] = df[only_securities].mask(sector == CASH_SECTOR)

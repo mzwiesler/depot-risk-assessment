@@ -34,7 +34,7 @@ know WKNs, so these are not searched.
 `Symbol`). To search such an ISIN again, delete its row or the whole file.
 
 By default only the ETFs you hold are downloaded (`--all` for every configured ETF). A composition file is replaced
-only by a new one that can be read; otherwise the previous one is kept. Other files in the folder are not touched.
+only by a complete new one; otherwise the previous one is kept. Other files in the folder are not touched.
 Files of earlier versions, with names like `Constituent_IE00BZ02LR44.csv`, are not used any more and can be deleted.
 
 Chrome is needed for Invesco only, because that site does not answer other programs. Without Chrome, open the page of

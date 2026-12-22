@@ -10,6 +10,8 @@ def fetch(url: str, json: dict | None = None, headers: dict[str, str] | None = N
     try:
         response = requests.request("POST" if json else "GET", url, json=json, headers=headers, timeout=60)
         response.raise_for_status()
+    except requests.HTTPError as e:
+        raise DownloadError(f"the site answered {e.response.status_code} {e.response.reason}") from e
     except requests.RequestException as e:
-        raise DownloadError(f"Request failed: {e}") from e
+        raise DownloadError(f"request failed: {e}") from e
     return response.content

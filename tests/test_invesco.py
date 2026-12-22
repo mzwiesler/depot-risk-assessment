@@ -4,9 +4,12 @@ import pathlib
 
 import pytest
 from selenium.common.exceptions import NoSuchElementException, WebDriverException
+from urllib3.exceptions import MaxRetryError
 
+from depot_risk_assessment.download_main import download_compositions
 from depot_risk_assessment.errors import DownloadError
 from depot_risk_assessment.providers import get_provider, invesco
+from depot_risk_assessment.ticker_config import EtfSource
 
 URL = "https://www.invesco.com/fund.html#Positionen"
 
@@ -93,7 +96,7 @@ def test_without_a_finished_file_it_fails_and_explains_the_manual_download(tmp_p
     chrome.files = files
     with pytest.raises(DownloadError) as error:
         _download(tmp_path)
-    assert URL in str(error.value) and "801498.xlsx" in str(error.value)
+    assert "Daten exportieren" in str(error.value) and "801498.xlsx" in str(error.value)
     assert "\n" not in str(error.value)
     assert list(tmp_path.iterdir()) == []
     assert chrome.last.closed
@@ -106,11 +109,31 @@ def test_a_missing_export_button_fails_without_waiting_for_input(tmp_path, chrom
     assert chrome.last.closed
 
 
-def test_a_missing_chrome_explains_the_manual_download(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (WebDriverException("cannot find Chrome binary\nStacktrace: ..."), "cannot find Chrome binary"),
+        (MaxRetryError(None, "/session", "chromedriver is gone"), "chromedriver is gone"),
+        (ConnectionResetError(), "ConnectionResetError"),
+    ],
+)
+def test_any_failure_of_chrome_explains_the_manual_download(tmp_path, monkeypatch, caplog, error, reason):
     def fail(options):
-        raise WebDriverException("cannot find Chrome binary\nStacktrace: ...")
+        raise error
 
     monkeypatch.setattr("selenium.webdriver.Chrome", fail)
-    with pytest.raises(DownloadError, match=r"cannot find Chrome binary.*801498\.xlsx") as error:
+    with pytest.raises(DownloadError):
+        download_compositions({"801498": EtfSource("invesco", URL)}, tmp_path)
+    (message,) = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert reason in message and URL in message and "801498.xlsx" in message
+    assert "\n" not in message and "Traceback" not in caplog.text
+
+
+def test_a_browser_that_dies_during_the_export_explains_the_manual_download(tmp_path, chrome, monkeypatch):
+    def fail(self, by, xpath):
+        raise MaxRetryError(None, "/element", "chromedriver is gone")
+
+    monkeypatch.setattr(chrome, "find_element", fail)
+    with pytest.raises(DownloadError, match=r"chromedriver is gone.*801498\.xlsx"):
         _download(tmp_path)
-    assert "\n" not in str(error.value)
+    assert chrome.last.closed

@@ -99,6 +99,7 @@ class FakeNetwork:
             raise self.error
         response = requests.Response()
         response.status_code, response._content, response.url = self.status, self.content, request.url
+        response.reason = {200: "OK", 400: "Bad Request", 503: "Service Unavailable"}[self.status]
         response.request = request
         return response
 
@@ -167,9 +168,18 @@ def test_an_html_page_with_status_200_does_not_replace_the_last_good_file(tmp_pa
 @pytest.mark.parametrize("provider", HTTP_PROVIDERS)
 def test_an_http_error_is_a_download_error_with_the_status(tmp_path, network, provider):
     network.status, network.content = 503, HTML
-    with pytest.raises(DownloadError, match="503"):
+    with pytest.raises(DownloadError, match="503 Service Unavailable"):
         get_provider(provider).download("1", tmp_path / "file")
     assert not (tmp_path / "file").exists()
+
+
+def test_the_log_names_the_provider_and_the_source_id_that_failed(tmp_path, network, caplog):
+    """This is how iShares answers a wrong portfolio id."""
+    network.status = 400
+    with pytest.raises(DownloadError):
+        download_compositions({"ABC123": EtfSource("iShares", "29084")}, tmp_path)
+    (message,) = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert message == "Download for ABC123 (iShares, 29084) failed: the site answered 400 Bad Request"
 
 
 @pytest.mark.parametrize("error", [requests.ConnectionError("no route"), requests.ReadTimeout("no answer")])

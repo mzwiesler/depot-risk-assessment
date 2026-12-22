@@ -1,6 +1,7 @@
 """Write small composition files in the formats that the providers use, with invented weights."""
 
 import csv
+import datetime
 import json
 import pathlib
 from collections.abc import Iterable
@@ -46,18 +47,27 @@ def write_xlsx(path: pathlib.Path, rows: Iterable[Iterable]) -> None:
 
 def write_ishares(path: pathlib.Path, *rows: tuple) -> None:
     """Rows: ticker, name, sector, asset class, market value, country."""
+    values = [float(row[4]) if str(row[4]).isdigit() else 0 for row in rows]
+    # iShares rounds the weights to whole percent
+    write_ishares_with_weights(
+        path, *[(*row, round(v / (sum(values) or 1) * 100)) for row, v in zip(rows, values, strict=True)]
+    )
+
+
+def write_ishares_with_weights(path: pathlib.Path, *rows: tuple) -> None:
+    """Rows: ticker, name, sector, asset class, market value, country, weight."""
     with path.open("w", encoding="utf-8", newline="") as file:
         file.write(f',"2026-12-18"\n\n{ISHARES_COLUMNS}\n')
         writer = csv.writer(file, quoting=csv.QUOTE_ALL, lineterminator="\n")
-        for ticker, name, sector, asset_class, value, country in rows:
-            # iShares rounds the weight to whole percent: here always 0
-            writer.writerow([ticker, name, sector, asset_class, value, "0", value, "1", "1", country, "-", "USD"])
+        for ticker, name, sector, asset_class, value, country, weight in rows:
+            writer.writerow([ticker, name, sector, asset_class, value, weight, value, "1", "1", country, "-", "USD"])
 
 
-def write_amundi(path: pathlib.Path, *rows: tuple, total: int | None = None) -> None:
-    """Rows: type, bbg, ISIN, name, weight, currency, sector, country."""
+def write_amundi(path: pathlib.Path, *rows: tuple, total: int | None = None, date: datetime.date | None = None) -> None:
+    """Rows: type, bbg, ISIN, name, weight, currency, sector, country. The composition is of today by default."""
+    date = (date or datetime.date.today()).isoformat()
     fields = ["type", "bbg", "isin", "name", "weight", "currency", "sector", "countryOfRisk"]
-    data = [{"compositionCharacteristics": dict(zip(fields, row, strict=True)), "weight": row[4]} for row in rows]
+    data = [{"compositionCharacteristics": {"date": date, **dict(zip(fields, row, strict=True))}} for row in rows]
     composition = {"totalNumberOfInstruments": len(rows) if total is None else total, "compositionData": data}
     path.write_text(json.dumps({"products": [{"productId": "LU0000000001", "composition": composition}]}))
 

@@ -150,7 +150,7 @@ class TestRunPipeline:
             _run(workspace)
 
     def test_total_is_kept_to_the_cent_for_uneven_weights(self, workspace):
-        rows = [(f"HOLDING {i}", None, "-", "Aktien", "unbekannt", 1 + i % 7) for i in range(588)]
+        rows = [(f"HOLDING {i}", None, "-", "Aktien", "unbekannt", (1 + i % 7) / 2352) for i in range(588)]
         write_xtrackers(workspace["downloads"] / "XTR001.xlsx", *rows)
         assert _run(workspace)["Wert"].sum() == pytest.approx(3500.0, abs=1e-6)
 

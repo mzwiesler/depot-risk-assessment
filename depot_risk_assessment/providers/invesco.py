@@ -8,8 +8,10 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from depot_risk_assessment.errors import DownloadError
+from depot_risk_assessment.isin_cache import is_isin, normalize_isin
+from depot_risk_assessment.labels import CASH_SECTOR
 from depot_risk_assessment.providers._base import cut_par_value
-from depot_risk_assessment.providers._files import read_xlsx
+from depot_risk_assessment.providers._files import check_total, read_xlsx
 
 if TYPE_CHECKING:
     from selenium.webdriver import Chrome
@@ -29,7 +31,6 @@ _FILE_TIMEOUT = 60
 def download(source_id: str, target: pathlib.Path) -> None:
     """Export the holdings with Chrome, because the site only answers browsers. source_id: URL of the product page."""
     from selenium import webdriver
-    from selenium.common.exceptions import WebDriverException
     from selenium.webdriver.support.ui import WebDriverWait
 
     with tempfile.TemporaryDirectory(dir=target.parent) as folder:
@@ -49,10 +50,10 @@ def download(source_id: str, target: pathlib.Path) -> None:
                 )
             finally:
                 driver.quit()
-        except WebDriverException as e:
-            reason = (e.msg or type(e).__name__).splitlines()[0]
+        except Exception as e:  # not only of Selenium: urllib3 raises its own errors if Chrome is gone
+            reason = (getattr(e, "msg", None) or str(e) or type(e).__name__).splitlines()[0]
             raise DownloadError(
-                f"Export with Chrome failed: {reason}. Open {source_id} in a browser, click 'Daten exportieren' "
+                f"export with Chrome failed: {reason}. Open the page in a browser, click 'Daten exportieren' "
                 f"and save the file as {target.name} in the downloads folder."
             ) from e
         os.replace(file, target)
@@ -96,4 +97,12 @@ def _finished_file(folder: pathlib.Path) -> pathlib.Path | None:
 
 def read(path: pathlib.Path) -> pd.DataFrame:
     df = read_xlsx(path, _COLUMNS, name)
-    return df.assign(Name=cut_par_value(df["Name"]))
+    if df["Gewichtung"].sum() > 10:  # not verified whether the weights are percent or fractions
+        df["Gewichtung"] /= 100
+    check_total(df, name, path)
+    # The file has neither sectors nor types. Only cash and futures should have no ISIN.
+    has_isin = df["ISIN"].map(normalize_isin).map(is_isin).astype(bool)
+    cash = df.loc[~has_isin & (df["Gewichtung"] != 0), "Name"].tolist()
+    if cash:
+        logger.info(f"{path.name}: counted as cash, because they have no ISIN: {cash}")
+    return df.assign(Name=cut_par_value(df["Name"]), Sektor=pd.Series(CASH_SECTOR, index=df.index).where(~has_isin))
